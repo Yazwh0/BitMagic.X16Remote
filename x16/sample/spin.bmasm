@@ -1,0 +1,11 @@
+; Runs until paused: counts in $0400.
+import BM="bm.bmasm";
+
+BM.X16Header();
+
+.proc main
+.:  inc $0400
+    bne -
+    inc $0401
+    bra -
+.endproc

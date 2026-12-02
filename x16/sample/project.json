@@ -1,0 +1,9 @@
+{
+  "source": "sample.bmasm",
+  "outputFolder": "app",
+  "files": [
+    { "type": "bitmagic", "filename": "spin.bmasm" },
+    { "type": "bitmagic", "filename": "vera.bmasm" }
+  ],
+  "compileOptions": { "binFolder": "bin", "rebuild": true }
+}

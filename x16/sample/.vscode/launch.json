@@ -1,0 +1,18 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "type": "x16remote",
+            "request": "launch",
+            "name": "Debug on the X16",
+            "program": "${workspaceFolder}/project.json",
+            "stopOnEntry": true
+        },
+        {
+            "type": "x16remote",
+            "request": "launch",
+            "name": "X16 SD Card",
+            "sdCard": true
+        }
+    ]
+}

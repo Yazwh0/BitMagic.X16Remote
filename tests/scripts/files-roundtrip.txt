@@ -1,0 +1,13 @@
+# Needs the stub running in the emulator, with nothing part way through. The file layer FTP and
+# VS Code use: folders, a round trip, rename, delete and a missing file. Run from tests/scripts;
+# compare sample-back.bmasm with ../../x16/sample/sample.bmasm afterwards.
+dos MD//:GAMES
+put ../../x16/sample/sample.bmasm /SAMPLE.TXT
+get /SAMPLE.TXT sample-back.bmasm
+put ../../x16/sample/sample.bmasm /GAMES/R2.TXT
+dos R//GAMES/:R3.TXT=//GAMES/:R2.TXT
+ls /GAMES
+dos S//GAMES/:R3.TXT
+dos RD//:GAMES
+dos S//:SAMPLE.TXT
+get /NOSUCH.PRG nothing.bin

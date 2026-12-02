@@ -1,0 +1,329 @@
+{
+    "name": "bitmagic-x16remote",
+    "displayName": "BitMagic X16 Remote",
+    "description": "Debug BitMagic programs on a real Commander X16 over its WiFi card, including code for hardware the emulator doesn't have: breakpoints by source line, stepping, variables, memory and disassembly, from VS Code.",
+    "version": "0.1.0",
+    "publisher": "yazwh0",
+    "icon": "icon.png",
+    "license": "GPL-3.0-or-later",
+    "homepage": "https://bitmagic.org/remote/",
+    "bugs": {
+        "url": "https://github.com/Yazwh0/BitMagic.X16Remote/issues"
+    },
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/Yazwh0/BitMagic.X16Remote"
+    },
+    "engines": {
+        "vscode": "^1.95.0"
+    },
+    "categories": [
+        "Debuggers"
+    ],
+    "keywords": [
+        "Commander X16",
+        "X16",
+        "6502",
+        "65C02",
+        "retro"
+    ],
+    "extensionDependencies": [
+        "yazwh0.bitmagic"
+    ],
+    "main": "./out/extension.js",
+    "activationEvents": [
+        "onDebugResolve:x16remote",
+        "onDebugDynamicConfigurations:x16remote",
+        "onCommand:x16remote.deploy",
+        "onCommand:x16remote.setHost",
+        "onCommand:x16remote.openSdCard",
+        "onView:x16remote.sdCard",
+        "onFileSystem:x16sd",
+        "onCommand:x16remote.unload"
+    ],
+    "contributes": {
+        "breakpoints": [
+            {
+                "language": "bmasm"
+            }
+        ],
+        "commands": [
+            {
+                "command": "x16remote.deploy",
+                "title": "Write the Debugger to an SD Card",
+                "category": "X16 Remote"
+            },
+            {
+                "command": "x16remote.setHost",
+                "title": "Change the PC Address on an SD Card",
+                "category": "X16 Remote"
+            },
+            {
+                "command": "x16remote.openSdCard",
+                "title": "Open the X16's SD Card",
+                "category": "X16 Remote",
+                "icon": "$(plug)"
+            },
+            {
+                "command": "x16remote.sdCard.refresh",
+                "title": "Refresh",
+                "category": "X16 Remote",
+                "icon": "$(refresh)"
+            },
+            {
+                "command": "x16remote.sdCard.upload",
+                "title": "Copy Files to the X16...",
+                "category": "X16 Remote",
+                "icon": "$(cloud-upload)"
+            },
+            {
+                "command": "x16remote.sdCard.download",
+                "title": "Save to the PC...",
+                "category": "X16 Remote",
+                "icon": "$(cloud-download)"
+            },
+            {
+                "command": "x16remote.sdCard.newFolder",
+                "title": "New Folder...",
+                "category": "X16 Remote",
+                "icon": "$(new-folder)"
+            },
+            {
+                "command": "x16remote.sdCard.rename",
+                "title": "Rename...",
+                "category": "X16 Remote"
+            },
+            {
+                "command": "x16remote.sdCard.delete",
+                "title": "Delete",
+                "category": "X16 Remote",
+                "icon": "$(trash)"
+            },
+            {
+                "command": "x16remote.unload",
+                "title": "Unload the Debugger from the X16",
+                "category": "X16 Remote",
+                "icon": "$(debug-disconnect)"
+            }
+        ],
+        "configuration": {
+            "title": "X16 Remote",
+            "properties": {
+                "x16remote.port": {
+                    "type": "number",
+                    "default": 6464,
+                    "description": "The port the X16 dials in on. It's set in DEBUG.PRG when the debugger is written to the SD card."
+                },
+                "x16remote.bank": {
+                    "type": "number",
+                    "default": 63,
+                    "minimum": 1,
+                    "maximum": 255,
+                    "description": "The RAM bank the debugger's stub lives in on the X16. Your program mustn't use it."
+                },
+                "x16remote.ioAccess": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "default": [],
+                    "markdownDescription": "Parts of the I/O area (`$9F00-$9FFF`) the debugger may read and write, eg `[\"$9F60-$9F7F\"]` for your own card. Nothing by default, as reading a register can change it. They're read whenever they're shown: the memory view, variables and watches (never hovers). The WiFi card (`$9FE0-$9FEF`) is never allowed. A launch configuration's `ioAccess` takes precedence."
+                },
+                "x16remote.dotnetPath": {
+                    "type": "string",
+                    "default": "dotnet",
+                    "description": "The dotnet to run the debug adapter with (it needs .NET 10)."
+                },
+                "x16remote.adapterPath": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Use this X16RemoteAdapter.dll instead of the one in the extension, eg a development build."
+                }
+            }
+        },
+        "debuggers": [
+            {
+                "type": "x16remote",
+                "label": "X16 Remote (real hardware)",
+                "languages": [
+                    "bmasm"
+                ],
+                "configurationAttributes": {
+                    "launch": {
+                        "required": [],
+                        "properties": {
+                            "program": {
+                                "type": "string",
+                                "description": "The BitMagic project.json, or a .bmasm file, to build and debug. Not needed with \"sdCard\": true.",
+                                "default": "${workspaceFolder}/project.json"
+                            },
+                            "port": {
+                                "type": "number",
+                                "description": "The port to wait for the X16 on. Defaults to the x16remote.port setting."
+                            },
+                            "stopOnEntry": {
+                                "type": "boolean",
+                                "description": "Stop at the program's first instruction.",
+                                "default": false
+                            },
+                            "ioAccess": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string",
+                                    "pattern": "^\\s*(\\$|0x)?[0-9A-Fa-f]{4}\\s*(-\\s*(\\$|0x)?[0-9A-Fa-f]{4}\\s*)?$"
+                                },
+                                "description": "Parts of the I/O area ($9F00-$9FFF) the debugger may read and write, eg [\"$9F60-$9F7F\"] for your own card. They're read whenever they're shown (memory view, variables, watches), which can change a register. Defaults to the x16remote.ioAccess setting. The WiFi card ($9FE0-$9FEF) is never allowed."
+                            },
+                            "sdCard": {
+                                "type": "boolean",
+                                "default": false,
+                                "description": "Connect to the X16 without building or running anything, for its SD card in the Explorer's X16 SD Card view. \"X16 Remote: Open the X16's SD Card\" starts one of these."
+                            },
+                            "unload": {
+                                "type": "boolean",
+                                "default": false,
+                                "description": "Connect to the X16 and take the debugger off it (back to BASIC), then end. \"X16 Remote: Unload the Debugger from the X16\" does this when no session is running."
+                            }
+                        }
+                    }
+                },
+                "initialConfigurations": [
+                    {
+                        "type": "x16remote",
+                        "request": "launch",
+                        "name": "Debug on the X16",
+                        "program": "${workspaceFolder}/project.json"
+                    }
+                ],
+                "configurationSnippets": [
+                    {
+                        "label": "X16 Remote: Debug on the X16",
+                        "description": "Build the project, wait for the X16 to dial in, and debug it there.",
+                        "body": {
+                            "type": "x16remote",
+                            "request": "launch",
+                            "name": "Debug on the X16",
+                            "program": "^\"\\${workspaceFolder}/project.json\""
+                        }
+                    }
+                ]
+            }
+        ],
+        "views": {
+            "explorer": [
+                {
+                    "id": "x16remote.sdCard",
+                    "name": "X16 SD Card",
+                    "icon": "icon.png"
+                }
+            ]
+        },
+        "viewsWelcome": [
+            {
+                "view": "x16remote.sdCard",
+                "contents": "Browse and change the files on a real X16's SD card, over its WiFi card.\n[Connect to the X16](command:x16remote.openSdCard)\nThen run DEBUG.PRG on the X16. Nothing else may be running there, so files are available until you debug a program.",
+                "when": "!x16remote.sdCardConnected"
+            }
+        ],
+        "menus": {
+            "view/title": [
+                {
+                    "command": "x16remote.sdCard.upload",
+                    "when": "view == x16remote.sdCard && x16remote.sdCardConnected",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "x16remote.sdCard.newFolder",
+                    "when": "view == x16remote.sdCard && x16remote.sdCardConnected",
+                    "group": "navigation@2"
+                },
+                {
+                    "command": "x16remote.sdCard.refresh",
+                    "when": "view == x16remote.sdCard && x16remote.sdCardConnected",
+                    "group": "navigation@3"
+                },
+                {
+                    "command": "x16remote.openSdCard",
+                    "when": "view == x16remote.sdCard && !x16remote.sdCardConnected",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "x16remote.unload",
+                    "when": "view == x16remote.sdCard && x16remote.sdCardConnected",
+                    "group": "navigation@9"
+                }
+            ],
+            "view/item/context": [
+                {
+                    "command": "x16remote.sdCard.download",
+                    "when": "view == x16remote.sdCard && viewItem == x16File",
+                    "group": "1_transfer@1"
+                },
+                {
+                    "command": "x16remote.sdCard.upload",
+                    "when": "view == x16remote.sdCard && viewItem == x16Folder",
+                    "group": "1_transfer@2"
+                },
+                {
+                    "command": "x16remote.sdCard.newFolder",
+                    "when": "view == x16remote.sdCard && viewItem == x16Folder",
+                    "group": "2_change@1"
+                },
+                {
+                    "command": "x16remote.sdCard.rename",
+                    "when": "view == x16remote.sdCard && viewItem =~ /^x16(File|Folder)$/",
+                    "group": "2_change@2"
+                },
+                {
+                    "command": "x16remote.sdCard.delete",
+                    "when": "view == x16remote.sdCard && viewItem =~ /^x16(File|Folder)$/",
+                    "group": "2_change@3"
+                }
+            ],
+            "commandPalette": [
+                {
+                    "command": "x16remote.sdCard.refresh",
+                    "when": "false"
+                },
+                {
+                    "command": "x16remote.sdCard.upload",
+                    "when": "false"
+                },
+                {
+                    "command": "x16remote.sdCard.download",
+                    "when": "false"
+                },
+                {
+                    "command": "x16remote.sdCard.newFolder",
+                    "when": "false"
+                },
+                {
+                    "command": "x16remote.sdCard.rename",
+                    "when": "false"
+                },
+                {
+                    "command": "x16remote.sdCard.delete",
+                    "when": "false"
+                }
+            ],
+            "debug/toolBar": [
+                {
+                    "command": "x16remote.unload",
+                    "when": "debugType == 'x16remote'",
+                    "group": "navigation@99"
+                }
+            ]
+        }
+    },
+    "scripts": {
+        "vscode:prepublish": "npm run compile && npm run adapter",
+        "compile": "tsc -p ./",
+        "watch": "tsc -watch -p ./",
+        "adapter": "node scripts/copy-adapter.js"
+    },
+    "devDependencies": {
+        "@types/node": "^20.0.0",
+        "@types/vscode": "^1.95.0",
+        "typescript": "^5.6.0"
+    }
+}

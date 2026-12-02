@@ -1,0 +1,148 @@
+name: Build
+
+# Builds and tests on every push and pull request. A tag like v0.2.0 also publishes that version:
+# the NuGet packages, and the extension to the VS Marketplace and Open VSX.
+#
+# BitMagic comes from its NuGet packages here (there's no ../BitMagic checkout), at BitMagicPackageVersion
+# in Directory.Build.props. The X16 side (x16/stub) is built with our own tool, `x16remote build`, which
+# uses the same compiler, so there's no X16D to fetch.
+#
+# The end-to-end tests aren't run here: they need the stub running in BitMagic's emulator, which can't start
+# on a runner (no display or sound). Run them locally before a release, with the stub project
+# (x16/stub/project.json) running in the emulator:
+#   X16REMOTE_E2E=1 dotnet test tests/BitMagic.X16Remote.Tests
+#
+# Publishing uses trusted publishing (OIDC) everywhere, so the policies on nuget.org, the Marketplace and Open VSX
+# name this file. The only secret is NUGET_USER.
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  DOTNET_NOLOGO: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # v0.2.0 -> 0.2.0; anything else gets a build number, so the artifacts are still usable
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF#refs/tags/v}"; else v="0.0.${{ github.run_number }}"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "Version $v"
+
+      - name: Unit tests
+        run: dotnet test tests/BitMagic.X16Remote.Tests -c Release
+
+      # DEBUG.PRG, DBGSTUB.BIN and DBGTRAMP.BIN into x16/stub/app, for the tool package and the extension
+      - name: Build the X16 side
+        run: dotnet run --project src/X16Remote -c Release -- build x16/stub/project.json
+
+      - name: Pack
+        run: |
+          dotnet pack src/BitMagic.X16Remote -c Release -p:Version=${{ steps.version.outputs.version }}
+          dotnet pack src/BitMagic.X16Remote.Build -c Release -p:Version=${{ steps.version.outputs.version }}
+          dotnet pack src/X16Remote -c Release -p:Version=${{ steps.version.outputs.version }}
+
+      # the tool must carry the stub, or `x16remote deploy <card>` has nothing to write
+      - name: Check the tool has the stub
+        shell: bash
+        run: |
+          unzip -l "artifacts/packages/BitMagic.X16Remote.Tool.${{ steps.version.outputs.version }}.nupkg" | grep -q "stub/DEBUG.PRG"
+
+      - name: Debug adapter
+        run: dotnet build src/BitMagic.X16Remote.Adapter -c Release -p:Version=${{ steps.version.outputs.version }}
+
+      - name: Extension
+        working-directory: vscode
+        shell: bash
+        run: |
+          npm ci
+          npm run compile
+          npm version "${{ steps.version.outputs.version }}" --no-git-tag-version --allow-same-version
+          npx @vscode/vsce@4.1.1 package -o "bitmagic-x16remote-${{ steps.version.outputs.version }}.vsix"
+        env:
+          CONFIGURATION: Release # which build of the adapter vscode:prepublish copies in, with the stub
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuget
+          path: artifacts/packages/*
+
+      - name: Upload extension
+        uses: actions/upload-artifact@v4
+        with:
+          name: vsix
+          path: vscode/*.vsix
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write # OIDC, for trusted publishing
+    steps:
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          name: nuget
+          path: nuget
+
+      - name: Download extension
+        uses: actions/download-artifact@v4
+        with:
+          name: vsix
+          path: vsix
+
+      - name: NuGet login
+        uses: NuGet/login@v1
+        id: nuget-login
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      # the .snupkg symbols go up with their packages
+      - name: Push to NuGet
+        run: dotnet nuget push "nuget/*.nupkg" --api-key ${{ steps.nuget-login.outputs.NUGET_API_KEY }} -s https://api.nuget.org/v3/index.json --skip-duplicate
+
+      # each store goes on its own, so one failing doesn't hold back the others
+      - name: Publish to the VS Marketplace
+        if: ${{ !cancelled() }}
+        run: npx @vscode/vsce@4.1.1 publish --oidc --packagePath vsix/*.vsix
+
+      - name: Publish to Open VSX
+        if: ${{ !cancelled() }}
+        run: npx ovsx@1.4.0 publish --trusted-publishing --packagePath vsix/*.vsix

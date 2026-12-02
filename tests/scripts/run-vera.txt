@@ -1,0 +1,21 @@
+# Needs the stub running in the emulator. VERA.PRG checks VERA's port registers and FX_CTRL
+# every loop and counts changes in $0400; reading and writing VRAM mustn't cause any.
+run ../../x16/sample/app/VERA.PRG &
+sleep 1000
+p
+expect $0400 0
+
+# the text screen: "X16 REMOTE CONTROL" a few rows down
+vm $1B000 32
+vm $00000 300
+vw $1B000 $08
+vw $1B002 $09
+expect v$1B000 8
+expect v$1B002 9
+
+go
+sleep 1000
+p
+expect $0400 0
+m $0400 3
+q

@@ -1,0 +1,27 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "build",
+            "dependsOn": ["build adapter", "compile extension"],
+            "dependsOrder": "sequence",
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": []
+        },
+        {
+            // a process, not a shell, so it runs on Windows whatever the default terminal is (eg WSL)
+            "label": "build adapter",
+            "type": "process",
+            "command": "dotnet",
+            "args": ["build", "${workspaceFolder}/../src/BitMagic.X16Remote.Adapter", "-nologo", "-v", "q"],
+            "problemMatcher": []
+        },
+        {
+            "label": "compile extension",
+            "type": "process",
+            "command": "node",
+            "args": ["${workspaceFolder}/node_modules/typescript/bin/tsc", "-p", "${workspaceFolder}"],
+            "problemMatcher": "$tsc"
+        }
+    ]
+}

@@ -1,0 +1,2074 @@
+; X16 Remote debugger: loader, low RAM handler and the banked stub.
+;
+; DEBUG.PRG     the loader, run from BASIC. Loads the other two files, hooks the vectors,
+;               dials the host and stops in the debugger.
+; DBGTRAMP.BIN  the 40 byte handler at $0342.
+; DBGSTUB.BIN   the stub, loaded at $a000 in the configured RAM bank.
+;
+; See plan.md for the design. The stub uses no zero page and only a few bytes of stack.
+import BM="bm.bmasm";
+
+.const RAM_BANK $00
+.const ROM_BANK $01
+
+.const CINV  $0314
+.const CBINV $0316
+.const NMINV $0318
+.const IRQ_RET $03c3        ; KERNAL's __irq_ret: pla, sta rom_bank, pla, rti
+
+.const UART_DATA $9fe0
+.const UART_IER  $9fe1
+.const UART_FCR  $9fe2
+.const UART_LCR  $9fe3
+.const UART_MCR  $9fe4
+.const UART_LSR  $9fe5
+.const UART_SCR  $9fe7
+
+.const VERA_ADDR_L  $9f20
+.const VERA_ADDR_M  $9f21
+.const VERA_ADDR_H  $9f22
+.const VERA_DATA0   $9f23
+.const VERA_CTRL    $9f25
+.const VERA_FX_CTRL $9f29         ; DCSEL 2
+
+.const SETLFS $ffba
+.const SETNAM $ffbd
+.const LOAD   $ffd5
+.const BSOUT  $ffd2
+.const READST $ffb7
+.const OPEN   $ffc0
+.const CLOSE  $ffc3
+.const CHKIN  $ffc6
+.const CLRCHN $ffcc
+.const CHRIN  $ffcf
+.const GETIN  $ffe4
+.const CHKOUT $ffc9
+.const MACPTR $ff44              ; block read: A = count, X/Y = where, C clear; C set if unsupported
+.const MCIOUT $feb1              ; block write, the same
+
+.const PROTOCOL_VERSION 1
+.const SYNC $a5
+.const MAX_BREAKPOINTS 64
+.const STUB_STACK_SIZE 24
+
+; host to X16
+.const CMD_HELLO     $01
+.const CMD_STATE     $02
+.const CMD_READ      $03
+.const CMD_WRITE     $04
+.const CMD_SET_BPS   $06
+.const CMD_CONTINUE  $07
+.const CMD_READ_VRAM $08
+.const CMD_WRITE_VRAM $09
+.const CMD_PAUSE     $0a
+.const CMD_FILE_OPEN  $0b
+.const CMD_FILE_READ  $0c
+.const CMD_FILE_WRITE $0d
+.const CMD_FILE_CLOSE $0e
+.const CMD_UNLOAD    $0f
+.const CMD_FILE_WRITE_STREAM $10
+.const CMD_FILE_READ_STREAM  $11
+
+; X16 to host
+.const RSP_HELLO     $81
+.const RSP_DATA      $83
+.const RSP_ACK       $84
+.const RSP_FILE      $85
+.const RSP_FILE_DATA $86
+
+; file names go here for the KERNAL, which can't read them from the stub's bank: just above the
+; stub's own stack, below where the program's stack has got to (the host checks there's room)
+.const FILE_NAME $0118
+.const RSP_STOPPED   $90
+.const RSP_NAK       $ee
+
+; ---------------------------------------------------------------------------------------------
+; The low RAM handler, exactly 40 bytes at $0342 (free in the ROM's RAM map, between the KERNAL
+; vectors and the screen editor's variables).
+;
+; Entry with carry clear: IRQ/BRK frame, from cinv (only when the UART has data, ie the host
+; wants a pause) or cbinv. Carry set: NMI frame, from nminv. Either way the program's RAM bank is
+; pushed and the stub bank switched in.
+; ---------------------------------------------------------------------------------------------
+.segment TRAMP $0342 $28 DBGTRAMP.BIN
+
+.irq_tramp:
+    lda UART_LSR
+    lsr                         ; data ready -> carry
+    bcs brk_tramp
+    jmp irq_chain: $ffff        ; the original cinv
+.brk_tramp:
+    clc
+    .byte $24                   ; bit zp: skips the sec
+.nmi_tramp:
+    sec
+    lda RAM_BANK
+    pha
+    lda tramp_bank: #$00
+    sta RAM_BANK
+    jmp stub_entry
+
+; stack: program's RAM bank, then an IRQ frame
+.tramp_exit:
+    pla
+    sta RAM_BANK
+    ply
+    plx
+    pla
+    rti                         ; to IRQ_RET, which restores the ROM bank and A
+
+; one byte from/to another RAM bank, X is the bank. far_op is patched to lda/sta abs.
+.far_access:
+    stx RAM_BANK
+.far_op:
+    lda far_address: $ffff
+    ldx far_bank: #$00
+    stx RAM_BANK
+    rts
+
+; a program started by the debugger returns here, which stops in the debugger
+.exit_brk:
+    .byte $00
+
+; ---------------------------------------------------------------------------------------------
+; The loader
+; ---------------------------------------------------------------------------------------------
+.segment Main
+
+BM.X16Header();
+
+    jmp loader
+
+; Patched by the host when it writes the files. Keep the layout in step with the host's Deploy.
+.config:
+    BM.Bytes("X16RCFG");
+.cfg_bank:
+    .byte 63
+.cfg_dial:                      ; host:port, zero terminated. Empty as built: a build can't know the
+    .pad 64                     ; PC's address, so deploy (or DEBUGHOST.TXT) has to give it
+.cfg_fallback:                  ; tried in turn with cfg_dial when the PC doesn't answer; empty for none
+    .pad 64
+
+.proc loader
+    ldx #<msg_title
+    ldy #>msg_title
+    jsr print
+
+    ; the handler relies on the KERNAL's 65C02 IRQ return path
+    ldx #4
+.:  lda IRQ_RET, x
+    cmp irq_ret_bytes, x
+    beq +
+    jmp bad_rom
+.:  dex
+    bpl -
+
+    jsr read_host_file
+
+    ; no address at all: copied from the package rather than written for this PC
+    lda cfg_dial
+    bne +
+    ldx #<msg_no_address
+    ldy #>msg_no_address
+    jmp print
+.:
+
+    ; stub into its bank
+    lda RAM_BANK
+    sta saved_bank
+    lda cfg_bank
+    sta RAM_BANK
+    lda #11
+    ldx #<name_stub
+    ldy #>name_stub
+    jsr SETNAM
+    ldx #$00
+    ldy #$a0
+    jsr load_named
+    bcc +
+    jmp load_failed
+.:
+
+    ; handler to $0342
+    lda #12
+    ldx #<name_tramp
+    ldy #>name_tramp
+    jsr SETNAM
+    ldx #<irq_tramp
+    ldy #>irq_tramp
+    jsr load_named
+    bcc +
+    jmp load_failed
+.:
+
+    lda cfg_bank
+    sta tramp_bank
+    sta far_bank
+
+    ; keep trying until the PC answers, saying what's wrong whenever that changes. With a fallback
+    ; address, each attempt that fails switches to the other one.
+.try_connect:
+    jsr key_pressed             ; any key gives up
+    beq +
+    ldx #<msg_given_up
+    ldy #>msg_given_up
+    jsr say
+    lda saved_bank
+    sta RAM_BANK
+    rts
+.:  jsr set_dial_target
+    jsr stub_connect
+    bcs +connected
+    pha
+    lda cfg_fallback
+    beq +
+    lda dial_which
+    eor #1
+    sta dial_which
+.:  pla
+    cmp last_reason
+    beq -try_connect
+    sta last_reason
+    cmp #1
+    bne +card_found
+    ldx #<msg_no_card           ; nothing to talk to: give up
+    ldy #>msg_no_card
+    jsr say
+    lda saved_bank
+    sta RAM_BANK
+    rts
+.card_found:
+    ldx #<msg_not_answering
+    ldy #>msg_not_answering
+    cmp #2
+    beq +
+    ldx #<msg_no_host
+    ldy #>msg_no_host
+.:  jsr say
+    jmp try_connect
+.connected:
+
+    ; the vectors as they are, for unloading (the IRQ one is kept in the handler, as irq_chain)
+    lda CBINV
+    sta orig_cbinv
+    lda CBINV + 1
+    sta orig_cbinv + 1
+    lda NMINV
+    sta orig_nminv
+    lda NMINV + 1
+    sta orig_nminv + 1
+
+    lda saved_bank
+    sta RAM_BANK
+
+    ; hook the vectors
+    sei
+    lda CINV
+    sta irq_chain
+    lda CINV + 1
+    sta irq_chain + 1
+    lda #<irq_tramp
+    sta CINV
+    lda #>irq_tramp
+    sta CINV + 1
+    lda #<brk_tramp
+    sta CBINV
+    lda #>brk_tramp
+    sta CBINV + 1
+    lda #<nmi_tramp
+    sta NMINV
+    lda #>nmi_tramp
+    sta NMINV + 1
+    cli
+
+    ldx #<msg_ready
+    ldy #>msg_ready
+    jsr print
+
+    ; into the debugger, stopped where a finished program stops, so the host knows nothing is part
+    ; way through (and the KERNAL is free for files). A jump, not a JSR: the return address above the
+    ; frame is then BASIC's, so continuing (or unloading) from there goes back to BASIC, even after a
+    ; program has been loaded over this code.
+    jmp exit_brk
+
+.bad_rom:
+    ldx #<msg_bad_rom
+    ldy #>msg_bad_rom
+    jmp print
+.load_failed:
+    lda saved_bank
+    sta RAM_BANK
+    ldx #<msg_load_failed
+    ldy #>msg_load_failed
+    jmp print
+.endproc
+
+; cfg_dial, or cfg_fallback when dial_which is 1, into the stub's dial command (its bank is in),
+; with the closing quote and CR. Says what it's dialling the first time for each.
+.proc set_dial_target
+    ldx #<cfg_dial
+    ldy #>cfg_dial
+    lda dial_which
+    beq +
+    ldx #<cfg_fallback
+    ldy #>cfg_fallback
+.:  stx dial_source
+    sty dial_source + 1
+    ldx #0
+.:  lda dial_source: $ffff, x
+    beq +
+    sta dial_target, x
+    inx
+    bne -
+.:  lda #$22                    ; closing quote, CR, zero
+    sta dial_target, x
+    lda #13
+    sta dial_target + 1, x
+    stz dial_target + 2, x
+
+    ldx dial_which
+    lda dial_announced, x
+    bne +done
+    inc dial_announced, x
+    ldx #<msg_dialling
+    ldy #>msg_dialling
+    jsr say
+    ldx dial_source
+    ldy dial_source + 1
+    jsr say
+    ldx #<msg_newline
+    ldy #>msg_newline
+    jsr say
+.done:
+    rts
+.endproc
+
+.dial_which:
+    .byte 0
+.dial_announced:
+    .byte 0, 0
+
+; A = a key from the keyboard buffer, Z set if there's none. The KERNAL's own bank goes in for it.
+.proc key_pressed
+    lda saved_bank
+    sta RAM_BANK
+    jsr GETIN
+    tax
+    php
+    lda cfg_bank
+    sta RAM_BANK
+    plp
+    rts
+.endproc
+
+; X/Y = address, name already set. Headerless load. Carry set on error.
+.proc load_named
+    phx
+    phy
+    lda #1
+    ldx #8
+    ldy #2
+    jsr SETLFS
+    ply
+    plx
+    lda #0
+    jmp LOAD
+.endproc
+
+; DEBUGHOST.TXT on the SD card, if it's there, says where to dial instead of the addresses in the
+; config block: one line of host:port, eg "192.168.1.10:6464" or "mypc:6464", optionally followed
+; by a space and a second one to try in turn when the first doesn't answer. Without a port it's 6464.
+.const HOST_MAX 58              ; leaves room for ":6464" and the zero in each 64 byte address
+.proc read_host_file
+    lda #13
+    ldx #<name_host
+    ldy #>name_host
+    jsr SETNAM
+    lda #2
+    ldx #8
+    ldy #2
+    jsr SETLFS
+    jsr OPEN
+    bcc +opened
+    jmp close
+.opened:
+    ldx #2
+    jsr CHKIN
+    bcc +reading
+    jmp close
+.reading:
+    stz host_field
+    stz host_length
+    stz host_colon
+.next:
+    jsr CHRIN
+    sta host_char
+    jsr READST
+    sta host_status
+    and #$bf                    ; anything but end of file: no file, or it couldn't be read
+    beq +ok
+    jmp close
+.ok:
+    lda host_char
+    cmp #13
+    beq +line_end
+    cmp #10
+    beq +line_end
+    cmp #$20
+    beq +space
+    cmp #9
+    beq +space
+    cmp #$3a                    ; ':'
+    bne +
+    sta host_colon
+.:  ldy host_length
+    cpy #HOST_MAX
+    beq +more                   ; too long: the rest is dropped
+    sta host_buffer, y
+    inc host_length
+    bra +more
+.space:
+    lda host_length             ; spaces before an address are skipped, after it they end it
+    beq +more
+    jsr store_host
+    lda host_field
+    bne +close                  ; anything after the second is ignored
+    inc host_field
+    stz host_length
+    stz host_colon
+.more:
+    lda host_status
+    and #$40                    ; end of file
+    beq -next
+
+.line_end:
+    jsr store_host
+.close:
+    jsr CLRCHN
+    lda #2
+    jmp CLOSE
+.endproc
+
+; host_buffer -> cfg_dial (host_field 0, which also clears the fallback) or cfg_fallback (1), with
+; ":6464" if it has no port. Nothing if it's empty.
+.proc store_host
+    lda host_length
+    bne +
+    rts
+.:  ldx #<cfg_dial
+    ldy #>cfg_dial
+    lda host_field
+    bne +fallback
+    stz cfg_fallback
+    bra +set
+.fallback:
+    ldx #<cfg_fallback
+    ldy #>cfg_fallback
+.set:
+    stx host_target
+    sty host_target + 1
+    stx port_target
+    sty port_target + 1
+    stx zero_target
+    sty zero_target + 1
+    ldx #0
+.:  lda host_buffer, x
+    sta host_target: $ffff, x
+    inx
+    cpx host_length
+    bne -
+    lda host_colon
+    bne +terminate
+    ldy #0
+.:  lda default_port, y
+    beq +terminate
+    sta port_target: $ffff, x
+    inx
+    iny
+    bra -
+.terminate:
+    lda #0
+    sta zero_target: $ffff, x
+    rts
+.endproc
+
+.name_host:
+    BM.Bytes("DEBUGHOST.TXT");
+.default_port:
+    BM.Bytes(":6464\0");
+.host_char:
+    .byte 0
+.host_status:
+    .byte 0
+.host_colon:
+    .byte 0
+.host_length:
+    .byte 0
+.host_field:
+    .byte 0
+.host_buffer:
+    .pad HOST_MAX
+
+; print, while the stub's bank is in: the KERNAL keeps its own variables in bank 0, so the bank the
+; program had goes back in for it
+.proc say
+    lda saved_bank
+    sta RAM_BANK
+    jsr print
+    lda cfg_bank
+    sta RAM_BANK
+    rts
+.endproc
+
+.proc print
+    stx source
+    sty source + 1
+.next:
+    lda source: $ffff
+    beq +done
+    cmp #$61                    ; ASCII lower case shows as graphics: print it as upper case
+    bcc +
+    cmp #$7b
+    bcs +
+    and #$df
+.:  jsr BSOUT
+    inc source
+    bne -next
+    inc source + 1
+    bra -next
+.done:
+    rts
+.endproc
+
+.saved_bank:
+    .byte 0
+.irq_ret_bytes:
+    .byte $68, $85, $01, $68, $40
+.name_stub:
+    BM.Bytes("DBGSTUB.BIN\0");
+.name_tramp:
+    BM.Bytes("DBGTRAMP.BIN");
+; All caps, so the screen keeps the character set it has
+.msg_title:
+    BM.Bytes("BITMAGIC X16 REMOTE CONTROL\r\0");
+.msg_ready:
+    BM.Bytes("CONNECTED\r\0");
+.msg_bad_rom:
+    BM.Bytes("UNSUPPORTED ROM\r\0");
+.msg_load_failed:
+    BM.Bytes("COULDN'T LOAD DBGSTUB.BIN/DBGTRAMP.BIN\r\0");
+.msg_dialling:
+    BM.Bytes("DIALLING \0");
+.msg_newline:
+    BM.Bytes("\r\0");
+.msg_no_card:
+    BM.Bytes("NO WIFI CARD FOUND AT $9FE0. FIT THE CARD AND RUN THIS AGAIN.\r\0");
+.msg_not_answering:
+    BM.Bytes("THE WIFI CARD ISN'T ANSWERING. STILL TRYING (PRESS A KEY TO GIVE UP)\r\0");
+.msg_no_address:
+    BM.Bytes("NO PC ADDRESS. WRITE THE FILES FROM VS CODE OR WITH X16REMOTE DEPLOY,\r");
+    BM.Bytes("OR PUT ONE IN DEBUGHOST.TXT, EG 192.168.1.10:6464\r\0");
+.msg_given_up:
+    BM.Bytes("GIVEN UP. THE DEBUGGER ISN'T LOADED.\r\0");
+.msg_no_host:
+    BM.Bytes("NO ANSWER FROM THE PC. CONNECT FROM VS CODE OR THE X16REMOTE TOOL.\r");
+    BM.Bytes("STILL TRYING (PRESS A KEY TO GIVE UP)\r\0");
+.last_reason:
+    .byte 0
+
+; ---------------------------------------------------------------------------------------------
+; The stub, at $a000 in the stub bank. Runs with interrupts masked, ROM bank 0.
+; ---------------------------------------------------------------------------------------------
+.segment STUB $a000 $2000 DBGSTUB.BIN
+
+.stub_entry:
+    bcs +nmi_entry
+    stz entry_kind
+    bra +stopped
+
+.nmi_entry:
+    lda in_debugger
+    beq +normalise
+    ; NMI while already stopped: note it (waiting for the PC, it unloads the debugger) and carry on
+    ; where it was. The bank pushed is ours already.
+    lda #1
+    sta unload_requested
+    pla
+    pla
+    sta ROM_BANK
+    pla
+    rti
+
+    ; stack is bank, rom_bank, A, P, PC. Make it bank, Y, X, A, P', IRQ_RET, rom_bank, A, P, PC
+    ; to match the IRQ path, so there's one frame layout and one exit.
+.normalise:
+    pla
+    sta entry_kind              ; borrowed for the bank for a moment
+    lda #>(IRQ_RET)
+    pha
+    lda #<(IRQ_RET)
+    pha
+    lda #$04                    ; P' for the rti into IRQ_RET: interrupts masked
+    pha
+    pha                         ; A slot, not used: the real A is under rom_bank
+    phx
+    phy
+    lda entry_kind
+    pha
+    lda #1
+    sta entry_kind
+
+.stopped:
+    lda #1
+    sta in_debugger
+    tsx
+    stx frame_sp
+
+    ; the stub has its own stack at $0100-$0117, the far end of the page from where programs
+    ; keep theirs. Whatever was there is kept in the bank and put back on the way out, so the
+    ; host can move the frame about (eg to give a program a return address) freely.
+    ldx #STUB_STACK_SIZE - 1
+.:  lda $0100, x
+    sta saved_stack, x
+    dex
+    bpl -
+    ldx #STUB_STACK_SIZE - 1
+    txs
+
+    stz carrier_index
+    jsr remove_breakpoints
+
+    lda UART_IER
+    sta saved_ier
+    stz UART_IER
+
+    jsr send_stopped
+
+.command_loop:
+    jsr receive_packet
+    lda rx_cmd
+    cmp #CMD_HELLO
+    bne +
+    jmp cmd_hello
+.:
+    cmp #CMD_STATE
+    bne +
+    jmp cmd_state
+.:
+    cmp #CMD_READ
+    bne +
+    jmp cmd_read
+.:
+    cmp #CMD_WRITE
+    bne +
+    jmp cmd_write
+.:
+    cmp #CMD_SET_BPS
+    bne +
+    jmp cmd_set_bps
+.:
+    cmp #CMD_CONTINUE
+    bne +
+    jmp cmd_continue
+.:
+    cmp #CMD_READ_VRAM
+    bne +
+    jmp cmd_read_vram
+.:
+    cmp #CMD_WRITE_VRAM
+    bne +
+    jmp cmd_write_vram
+.:
+    cmp #CMD_UNLOAD
+    bne +
+    jmp cmd_unload
+.:
+    cmp #CMD_FILE_OPEN
+    bcc +
+    cmp #CMD_FILE_READ_STREAM + 1
+    bcs +
+    jmp file_command
+.:
+    jmp command_loop           ; PAUSE and anything unknown
+
+.cmd_hello:
+    lda #PROTOCOL_VERSION
+    sta tx_buf
+    lda far_bank
+    sta tx_buf + 1
+    lda #MAX_BREAKPOINTS
+    sta tx_buf + 2
+    lda #<saved_stack           ; where $0100-$0117 is kept while stopped
+    sta tx_buf + 3
+    lda #>saved_stack
+    sta tx_buf + 4
+    lda #STUB_STACK_SIZE
+    sta tx_buf + 5
+    lda #6
+    ldx #RSP_HELLO
+    jsr send_packet
+    jmp command_loop
+
+.cmd_state:
+    jsr send_stopped
+    jmp command_loop
+
+; bank, address, length
+.cmd_read:
+    jsr set_mem_from_rx
+    ldy #0
+.:  cpy rx_buf + 3
+    beq +
+    jsr read_byte
+    sta tx_buf, y
+    jsr next_mem
+    iny
+    bra -
+.:  tya
+    ldx #RSP_DATA
+    jsr send_packet
+    jmp command_loop
+
+; bank, address, data...
+.cmd_write:
+    jsr set_mem_from_rx
+    ldy #3
+.:  cpy rx_len
+    beq +
+    lda rx_buf, y
+    jsr write_byte
+    jsr next_mem
+    iny
+    bra -
+.:  jsr send_ack
+    jmp command_loop
+
+; count, then count * (address lo, address hi, bank)
+.cmd_set_bps:
+    lda rx_buf
+    cmp #MAX_BREAKPOINTS + 1
+    bcc +
+    lda #MAX_BREAKPOINTS
+.:  sta bp_count
+    ldx #0
+    ldy #1
+.:  cpx bp_count
+    beq +
+    lda rx_buf, y
+    sta bp_lo, x
+    iny
+    lda rx_buf, y
+    sta bp_hi, x
+    iny
+    lda rx_buf, y
+    sta bp_bank, x
+    iny
+    inx
+    bra -
+.:  jsr send_ack
+    jmp command_loop
+
+; frame_sp: the host may have moved the frame (eg to give a program a return address)
+.cmd_continue:
+    lda rx_len
+    beq +
+    lda rx_buf
+    sta frame_sp
+.:  jsr install_breakpoints
+    lda #$01                    ; received data interrupt, so the host can pause
+    sta UART_IER
+    stz in_debugger
+    ldx frame_sp
+    txs
+    ; off our stack now, so put back what was there
+    ldx #STUB_STACK_SIZE - 1
+.:  lda saved_stack, x
+    sta $0100, x
+    dex
+    bpl -
+    jmp tramp_exit
+
+; ---------------------------------------------------------------------------------------------
+; Files, through the KERNAL: OPEN, CHRIN, CHROUT, CLOSE on a logical file the host picks. The host
+; only uses these while no program is part way through (just connected, or after it returned),
+; as the KERNAL's state is the program's.
+;
+; The KERNAL needs more stack than the stub's 24 bytes, so these run on the program's stack, just
+; under the frame (the host checks there's room). The IRQ vector goes back to the KERNAL's for the
+; duration: if the KERNAL enables interrupts, a byte from the modem mustn't re-enter the stub.
+; Each reply is RSP_FILE: KERNAL error (0 for none), READST, then any data.
+; ---------------------------------------------------------------------------------------------
+
+.file_command:
+    tsx
+    stx stub_sp
+    ldx frame_sp
+    txs
+    lda irq_chain
+    sta CINV
+    lda irq_chain + 1
+    sta CINV + 1
+    stz tx_buf
+    stz tx_buf + 1
+    jsr file_dispatch           ; -> A = reply length
+    sta tx_len
+    sei
+    lda #<irq_tramp
+    sta CINV
+    lda #>irq_tramp
+    sta CINV + 1
+    ldx stub_sp
+    txs
+    lda tx_len
+    ldx #RSP_FILE
+    jsr send_packet
+    jmp command_loop
+
+.proc file_dispatch
+    lda rx_cmd
+    cmp #CMD_FILE_OPEN
+    beq +open
+    cmp #CMD_FILE_READ
+    beq +read
+    cmp #CMD_FILE_WRITE
+    bne +
+    jmp file_write
+.:  cmp #CMD_FILE_WRITE_STREAM
+    bne +
+    jmp file_write_stream
+.:  cmp #CMD_FILE_READ_STREAM
+    bne +
+    jmp file_read_stream
+.:  jmp file_close
+
+; logical file, device, secondary address, name (up to 64)
+.open:
+    ldx #0
+    ldy #3
+.:  cpy rx_len
+    beq +
+    lda rx_buf, y
+    sta FILE_NAME, x
+    inx
+    iny
+    bra -
+.:  txa
+    ldx #<FILE_NAME
+    ldy #>FILE_NAME
+    jsr SETNAM
+    lda rx_buf
+    ldx rx_buf + 1
+    ldy rx_buf + 2
+    jsr SETLFS
+    jsr OPEN
+    jmp file_status
+
+; logical file, count (up to 250). Stops early at the end of the file or an error.
+.read:
+    ldx rx_buf
+    jsr CHKIN
+    bcc +
+    sta tx_buf
+    lda #2
+    rts
+    ; a block in one call where the device can (CMDR-DOS can), else a byte at a time. The KERNAL per
+    ; byte (CHRIN and READST) is what made files slow: about 2,000 cycles a byte.
+.:  lda rx_buf + 1
+    beq +bytes                  ; 0 would mean "as many as you like" to MACPTR
+    ldx #<(tx_buf + 2)
+    ldy #>(tx_buf + 2)
+    clc
+    jsr MACPTR
+    bcs +bytes
+    txa
+    clc
+    adc #2
+    sta file_index
+    jsr READST
+    sta tx_buf + 1
+    bra +done
+.bytes:
+    lda #2
+    sta file_index
+.next:
+    lda file_index
+    sec
+    sbc #2
+    cmp rx_buf + 1
+    beq +done
+    jsr CHRIN
+    ldy file_index
+    sta tx_buf, y
+    jsr READST
+    sta tx_buf + 1
+    and #$bf                    ; an error: the byte isn't part of the file
+    bne +done
+    inc file_index
+    lda tx_buf + 1
+    and #$40                    ; end of file, with this byte the last
+    beq -next
+.done:
+    jsr CLRCHN
+    lda file_index
+    rts
+.endproc
+
+; logical file, data
+.proc file_write
+    ldx rx_buf
+    jsr CHKOUT
+    bcc +
+    sta tx_buf
+    lda #2
+    rts
+    ; a block in one call where the device can, then any bytes it didn't take one at a time
+.:  lda rx_len
+    sec
+    sbc #1
+    beq +bytes_from_start
+    ldx #<(rx_buf + 1)
+    ldy #>(rx_buf + 1)
+    clc
+    jsr MCIOUT
+    bcs +bytes_from_start
+    inx                         ; X written: the next byte is rx_buf + 1 + X
+    stx file_index
+    bra +next
+.bytes_from_start:
+    lda #1
+    sta file_index
+.next:
+    ldy file_index
+    cpy rx_len
+    beq +done
+    lda rx_buf, y
+    jsr BSOUT
+    inc file_index
+    bra -next
+.done:
+    jsr READST
+    sta tx_buf + 1
+    jsr CLRCHN
+    lda #2
+    rts
+.endproc
+
+; logical file
+.proc file_close
+    lda rx_buf
+    jsr CLOSE
+    jmp file_status
+.endproc
+
+; carry/A from the KERNAL -> tx_buf, then READST. A = 2, the reply length.
+.proc file_status
+    bcs +
+    lda #0
+.:  sta tx_buf
+    jsr READST
+    sta tx_buf + 1
+    lda #2
+    rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------
+; Streaming: one request moves a whole file (up to 16MB), so the line is kept full instead of
+; waiting for a reply per packet.
+;
+; Writing: the host sends the length, the stub sets the channel once and says go, then the raw bytes
+; follow with nothing round them. They're collected 512 at a time (the card's sectors, from the start
+; of the file) and handed to the DOS in as few calls as it allows. Meanwhile the UART's automatic
+; flow control holds the WiFi card off when its FIFO is full; in the emulator a full FIFO simply
+; isn't refilled. The reply has how many bytes didn't come and a 16 bit sum, so the host can tell the
+; file arrived whole. If bytes stop coming the stub waits until the line has been quiet before it
+; replies, so nothing left over can be taken for a command.
+;
+; Reading: data packets of up to 250 bytes go out back to back as the file is read (the host can
+; always keep up), then the reply, with how many of the bytes asked for weren't sent.
+; ---------------------------------------------------------------------------------------------
+
+.const STREAM_BLOCK 512
+.const block_buf tx_buf         ; tx_buf and rx_buf together: 512 bytes
+
+; logical file, length (3). FILE to go (or why not), the data, then FILE: error, READST, bytes that
+; didn't come (3), sum (2).
+.proc file_write_stream
+    lda rx_buf + 1
+    sta st_left
+    lda rx_buf + 2
+    sta st_left + 1
+    lda rx_buf + 3
+    sta st_left + 2
+    stz st_sum
+    stz st_sum + 1
+    stz st_err
+    stz st_status
+    ldx rx_buf
+    jsr CHKOUT
+    bcc +
+    sta tx_buf                  ; no go: the host won't send the data
+    lda #2
+    rts
+.:  lda #2                      ; go (tx_buf is 0, 0)
+    ldx #RSP_FILE
+    jsr send_packet
+    lda #$2b                    ; DTR, RTS, OUT2 and automatic RTS/CTS
+    sta UART_MCR
+
+.block:
+    lda st_left
+    ora st_left + 1
+    ora st_left + 2
+    bne +
+    jmp finish
+    ; this block: 512, or what's left if that's less
+.:  lda st_left + 2
+    bne +whole
+    lda st_left + 1
+    cmp #>STREAM_BLOCK
+    bcs +whole
+    lda st_left
+    sta st_block
+    lda st_left + 1
+    sta st_block + 1
+    bra +receive
+.whole:
+    lda #<STREAM_BLOCK
+    sta st_block
+    lda #>STREAM_BLOCK
+    sta st_block + 1
+
+.receive:
+    lda #<block_buf
+    sta recv_ptr
+    lda #>block_buf
+    sta recv_ptr + 1
+    lda st_block
+    sta st_count
+    lda st_block + 1
+    sta st_count + 1
+.byte:
+    jsr uart_receive_timeout
+    bcs +
+    jmp lost
+.:  sta recv_ptr: $ffff
+    clc
+    adc st_sum
+    sta st_sum
+    bcc +
+    inc st_sum + 1
+.:  inc recv_ptr
+    bne +
+    inc recv_ptr + 1
+.:  lda st_count
+    bne +
+    dec st_count + 1
+.:  dec st_count
+    lda st_count
+    ora st_count + 1
+    bne -byte
+
+    lda st_err                  ; after a failed write the rest is taken in but not written
+    bne +written
+    jsr write_block
+.written:
+    sec
+    lda st_left
+    sbc st_block
+    sta st_left
+    lda st_left + 1
+    sbc st_block + 1
+    sta st_left + 1
+    lda st_left + 2
+    sbc #0
+    sta st_left + 2
+    jmp block
+
+.lost:
+    lda #$ff
+    sta st_err
+.:  jsr uart_receive_timeout    ; until it's been quiet for a while
+    bcs -
+
+.finish:
+    lda #$0b                    ; back to DTR, RTS, OUT2
+    sta UART_MCR
+    jsr READST
+    ora st_status
+    sta tx_buf + 1
+    jsr CLRCHN
+    lda st_err
+    sta tx_buf
+    lda st_left
+    sta tx_buf + 2
+    lda st_left + 1
+    sta tx_buf + 3
+    lda st_left + 2
+    sta tx_buf + 4
+    lda st_sum
+    sta tx_buf + 5
+    lda st_sum + 1
+    sta tx_buf + 6
+    lda #7
+    rts
+.endproc
+
+; st_block bytes from block_buf to the open channel: MCIOUT up to 255 at a time, or a byte at a
+; time if the device can't. Sets st_err (and st_status) if it fails.
+.proc write_block
+    lda #<block_buf
+    sta wb_ptr
+    lda #>block_buf
+    sta wb_ptr + 1
+    lda st_block
+    sta wb_left
+    lda st_block + 1
+    sta wb_left + 1
+.next:
+    lda wb_left
+    ora wb_left + 1
+    bne +
+    jmp done
+.:
+    lda wb_left + 1
+    bne +full
+    lda wb_left
+    bra +chunk
+.full:
+    lda #255
+.chunk:
+    ldx wb_ptr
+    ldy wb_ptr + 1
+    clc
+    jsr MCIOUT
+    bcs +bytes
+    stx wb_done
+    txa
+    beq +failed                 ; nothing taken: the card is full, or similar
+    clc
+    lda wb_ptr
+    adc wb_done
+    sta wb_ptr
+    bcc +
+    inc wb_ptr + 1
+.:  sec
+    lda wb_left
+    sbc wb_done
+    sta wb_left
+    bcs +
+    dec wb_left + 1
+.:  jsr READST
+    and #$bf
+    bne +failed
+    bra -next
+.bytes:
+    lda wb_ptr
+    sta wb_source
+    lda wb_ptr + 1
+    sta wb_source + 1
+.one:
+    lda wb_left
+    ora wb_left + 1
+    beq +check
+    lda wb_source: $ffff
+    jsr BSOUT
+    inc wb_source
+    bne +
+    inc wb_source + 1
+.:  lda wb_left
+    bne +
+    dec wb_left + 1
+.:  dec wb_left
+    bra -one
+.check:
+    jsr READST
+    and #$bf
+    beq +done
+.failed:
+    lda #1
+    sta st_err
+    jsr READST
+    sta st_status
+.done:
+    rts
+.endproc
+
+; logical file, most to send (3, $ffffff for all of it). DATA packets, then FILE: error, READST,
+; bytes of the most not sent (3).
+.proc file_read_stream
+    lda rx_buf + 1
+    sta st_left
+    lda rx_buf + 2
+    sta st_left + 1
+    lda rx_buf + 3
+    sta st_left + 2
+    stz st_status
+    ldx rx_buf
+    jsr CHKIN
+    bcc +next
+    sta tx_buf
+    lda #2
+    rts
+.next:
+    lda st_left
+    ora st_left + 1
+    ora st_left + 2
+    bne +
+    jmp done
+    ; up to 250, as one packet
+.:  lda st_left + 2
+    ora st_left + 1
+    bne +full
+    lda st_left
+    cmp #250
+    bcc +want
+.full:
+    lda #250
+.want:
+    sta rs_want
+    ldx #<tx_buf
+    ldy #>tx_buf
+    clc
+    jsr MACPTR
+    bcs +bytes
+    stx rs_got
+    jsr READST
+    sta st_status
+    bra +send
+.bytes:
+    ldy #0
+.one:
+    cpy rs_want
+    beq +counted
+    phy
+    jsr CHRIN
+    ply
+    sta tx_buf, y
+    phy
+    jsr READST
+    ply
+    sta st_status
+    and #$bf                    ; an error: the byte isn't part of the file
+    bne +counted
+    iny
+    lda st_status
+    and #$40                    ; end of file, with this byte the last
+    beq -one
+.counted:
+    sty rs_got
+.send:
+    lda rs_got
+    beq +stop                   ; nothing came: stop rather than go round for ever
+    ldx #RSP_FILE_DATA
+    jsr send_packet
+    sec
+    lda st_left
+    sbc rs_got
+    sta st_left
+    lda st_left + 1
+    sbc #0
+    sta st_left + 1
+    lda st_left + 2
+    sbc #0
+    sta st_left + 2
+    lda st_status               ; the end of the file, or an error
+    bne +stop
+    jmp next
+.stop:
+.done:
+    jsr CLRCHN
+    stz tx_buf
+    lda st_status
+    sta tx_buf + 1
+    lda st_left
+    sta tx_buf + 2
+    lda st_left + 1
+    sta tx_buf + 3
+    lda st_left + 2
+    sta tx_buf + 4
+    lda #5
+    rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------
+; Unloading: the vectors go back as they were before the loader, and the program carries on with no
+; breakpoints and no UART interrupt. From the exit BRK (nothing part way through) that's a return to
+; BASIC (nothing printed: the KERNAL's screen code can't run with the stub's bank in). The stub and
+; the handler stay in memory, unused.
+; ---------------------------------------------------------------------------------------------
+
+; say (1 when nothing is part way through, so the KERNAL can print), frame SP. The host moves the
+; frame first if it needs to (eg off the exit BRK, to return to BASIC).
+.cmd_unload:
+    jsr send_ack
+    lda rx_buf
+    sta unload_say
+    lda rx_buf + 1
+    sta frame_sp
+    jmp unload
+
+; the NMI button while waiting for the PC: as the host would, off the exit BRK back to whatever called
+.local_unload:
+    stz unload_say
+    ldx frame_sp
+    lda $0101 + 10, x
+    cmp #<(exit_brk + 2)
+    bne +go
+    lda $0101 + 11, x
+    cmp #>(exit_brk + 2)
+    bne +go
+    clc                         ; PC = the return address above the frame, plus one
+    lda $0101 + 12, x
+    adc #1
+    sta $0101 + 10, x
+    lda $0101 + 13, x
+    adc #0
+    sta $0101 + 11, x
+    txa                         ; the frame moves up over it, top byte first
+    clc
+    adc #11
+    tax
+    ldy #12
+.:  lda $0101, x
+    sta $0103, x
+    dex
+    dey
+    bne -
+    inc frame_sp
+    inc frame_sp
+    lda #1
+    sta unload_say
+.go:
+    jmp unload
+
+.unload:
+    sei
+    lda irq_chain
+    sta CINV
+    lda irq_chain + 1
+    sta CINV + 1
+    lda orig_cbinv
+    sta CBINV
+    lda orig_cbinv + 1
+    sta CBINV + 1
+    lda orig_nminv
+    sta NMINV
+    lda orig_nminv + 1
+    sta NMINV + 1
+    stz UART_IER
+    stz in_debugger
+    ldx frame_sp
+    txs
+    ldx #STUB_STACK_SIZE - 1    ; off our stack now, so put back what was there
+.:  lda saved_stack, x
+    sta $0100, x
+    dex
+    bpl -
+    jmp tramp_exit
+
+; ---------------------------------------------------------------------------------------------
+; VRAM, through data port 0. Everything the program may have set up in VERA's port registers
+; is saved first and put back after, so it can't tell.
+; ---------------------------------------------------------------------------------------------
+
+; address (3), length
+.cmd_read_vram:
+    jsr vera_save
+    jsr vera_address_from_rx
+    ldy #0
+.:  cpy rx_buf + 3
+    beq +
+    lda VERA_DATA0
+    sta tx_buf, y
+    iny
+    bra -
+.:  jsr vera_restore
+    tya
+    ldx #RSP_DATA
+    jsr send_packet
+    jmp command_loop
+
+; address (3), data...
+.cmd_write_vram:
+    jsr vera_save
+    jsr vera_address_from_rx
+    ldy #3
+.:  cpy rx_len
+    beq +
+    lda rx_buf, y
+    sta VERA_DATA0
+    iny
+    bra -
+.:  jsr vera_restore
+    jsr send_ack
+    jmp command_loop
+
+; CTRL, both ports' addresses and FX_CTRL. Leaves port 0 selected with FX off (no cache writes,
+; no 4 bit mode), DCSEL 2.
+.proc vera_save
+    lda VERA_CTRL
+    sta saved_ctrl
+    and #$7e                    ; ADDRSEL 0, keep DCSEL, never the reset bit
+    sta VERA_CTRL
+    lda VERA_ADDR_L
+    sta saved_addr0
+    lda VERA_ADDR_M
+    sta saved_addr0 + 1
+    lda VERA_ADDR_H
+    sta saved_addr0 + 2
+    lda saved_ctrl
+    and #$7e
+    ora #$01                    ; ADDRSEL 1
+    sta VERA_CTRL
+    lda VERA_ADDR_L
+    sta saved_addr1
+    lda VERA_ADDR_M
+    sta saved_addr1 + 1
+    lda VERA_ADDR_H
+    sta saved_addr1 + 2
+    lda #$04                    ; DCSEL 2, ADDRSEL 0
+    sta VERA_CTRL
+    lda VERA_FX_CTRL
+    sta saved_fx_ctrl
+    stz VERA_FX_CTRL
+    rts
+.endproc
+
+; the address from rx_buf, incrementing by 1
+.proc vera_address_from_rx
+    lda rx_buf
+    sta VERA_ADDR_L
+    lda rx_buf + 1
+    sta VERA_ADDR_M
+    lda rx_buf + 2
+    and #$01
+    ora #$10
+    sta VERA_ADDR_H
+    rts
+.endproc
+
+; puts back what vera_save kept. Writing an address reloads that port's data latch.
+.proc vera_restore
+    lda #$04                    ; DCSEL 2
+    sta VERA_CTRL
+    lda saved_fx_ctrl
+    sta VERA_FX_CTRL
+    lda #$01                    ; ADDRSEL 1
+    sta VERA_CTRL
+    lda saved_addr1
+    sta VERA_ADDR_L
+    lda saved_addr1 + 1
+    sta VERA_ADDR_M
+    lda saved_addr1 + 2
+    sta VERA_ADDR_H
+    stz VERA_CTRL               ; ADDRSEL 0
+    lda saved_addr0
+    sta VERA_ADDR_L
+    lda saved_addr0 + 1
+    sta VERA_ADDR_M
+    lda saved_addr0 + 2
+    sta VERA_ADDR_H
+    lda saved_ctrl
+    and #$7f
+    sta VERA_CTRL
+    rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------
+; Breakpoints. While stopped none are in memory; on continue they're all written.
+; ---------------------------------------------------------------------------------------------
+
+.proc install_breakpoints
+    ldx #0
+.next:
+    cpx bp_count
+    beq +done
+    jsr bp_to_mem
+    phx
+    jsr read_byte
+    plx
+    sta bp_orig, x
+    lda #0
+    phx
+    jsr write_byte
+    plx
+    inx
+    bra -next
+.done:
+    lda bp_count
+    sta bp_installed
+    rts
+.endproc
+
+; puts back the original bytes. One the program has overwritten (not $00 any more) is left as
+; it is and reported in the STOPPED packet.
+.proc remove_breakpoints
+    stz lost_count
+    ldx #0
+.next:
+    cpx bp_installed
+    beq +done
+    jsr bp_to_mem
+    phx
+    jsr read_byte
+    plx
+    cmp #0
+    bne +lost
+    lda bp_orig, x
+    phx
+    jsr write_byte
+    plx
+    bra +step
+.lost:
+    ldy lost_count
+    txa
+    sta lost_list, y
+    inc lost_count
+.step:
+    inx
+    bra -next
+.done:
+    stz bp_installed
+    rts
+.endproc
+
+.proc bp_to_mem
+    lda bp_lo, x
+    sta mem_addr
+    lda bp_hi, x
+    sta mem_addr + 1
+    lda bp_bank, x
+    sta mem_bank
+    rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------
+; Memory. mem_addr/mem_bank; the bank is the RAM bank for $a000-$bfff, the ROM bank above.
+; ---------------------------------------------------------------------------------------------
+
+.proc set_mem_from_rx
+    lda rx_buf
+    sta mem_bank
+    lda rx_buf + 1
+    sta mem_addr
+    lda rx_buf + 2
+    sta mem_addr + 1
+    rts
+.endproc
+
+.proc next_mem
+    inc mem_addr
+    bne +
+    inc mem_addr + 1
+.:  rts
+.endproc
+
+; -> A. Preserves Y.
+.proc read_byte
+    lda mem_addr + 1
+    cmp #$a0
+    bcc +direct
+    cmp #$c0
+    bcs +rom
+    lda #$ad                    ; lda abs
+    sta far_op
+    jsr far_setup
+    jmp far_access
+.rom:
+    lda mem_bank
+    sta ROM_BANK
+    jsr +direct
+    stz ROM_BANK
+    rts
+.direct:
+    lda mem_addr
+    sta source
+    lda mem_addr + 1
+    sta source + 1
+    lda source: $ffff
+    rts
+.endproc
+
+; A -> memory. Preserves Y. ROM is left alone.
+.proc write_byte
+    pha
+    lda mem_addr + 1
+    cmp #$a0
+    bcc +direct
+    cmp #$c0
+    bcs +rom
+    lda #$8d                    ; sta abs
+    sta far_op
+    jsr far_setup
+    pla
+    jmp far_access
+.rom:
+    pla
+    rts
+.direct:
+    lda mem_addr
+    sta target
+    lda mem_addr + 1
+    sta target + 1
+    pla
+    sta target: $ffff
+    rts
+.endproc
+
+.proc far_setup
+    lda mem_addr
+    sta far_address
+    lda mem_addr + 1
+    sta far_address + 1
+    ldx mem_bank
+    rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------
+; Packets: SYNC, length, command, payload, checksum (8 bit sum of command and payload)
+; ---------------------------------------------------------------------------------------------
+
+.proc send_stopped
+    lda entry_kind
+    sta tx_buf
+    lda frame_sp
+    sta tx_buf + 1
+    lda lost_count
+    sta tx_buf + 2
+    ; the frame: bank, Y, X, A, P', IRQ_RET (2), rom_bank, A, P, PC (2)
+    ldx frame_sp
+    ldy #0
+.:  lda $0101, x
+    sta tx_buf + 3, y
+    inx
+    iny
+    cpy #12
+    bne -
+    ldx #0
+.:  cpx lost_count
+    beq +
+    lda lost_list, x
+    sta tx_buf + 15, x
+    inx
+    bra -
+.:  lda lost_count
+    clc
+    adc #15
+    ldx #RSP_STOPPED
+    jmp send_packet
+.endproc
+
+.proc send_ack
+    lda #0
+    ldx #RSP_ACK
+    jmp send_packet
+.endproc
+
+; A = payload length, X = command, payload in tx_buf
+.proc send_packet
+    sta tx_len
+    stx tx_cmd
+    lda #SYNC
+    jsr uart_send
+    lda tx_len
+    jsr uart_send
+    lda tx_cmd
+    sta checksum
+    jsr uart_send
+    ldy #0
+.:  cpy tx_len
+    beq +
+    lda tx_buf, y
+    jsr uart_send
+    clc
+    adc checksum
+    sta checksum
+    iny
+    bra -
+.:  lda checksum
+    jmp uart_send
+.endproc
+
+; waits for a good packet into rx_len/rx_cmd/rx_buf. NAKs bad ones.
+; waits for a good packet into rx_len/rx_cmd/rx_buf. NAKs bad ones. Between packets it watches for
+; ZiModem's NO CARRIER, meaning the host has gone, and redials.
+.proc receive_packet
+.start:
+    jsr uart_receive
+    cmp #SYNC
+    beq +sync
+    jsr carrier_check
+    bra -start
+.sync:
+    stz carrier_index
+    jsr uart_receive_timeout
+    bcc -start
+    sta rx_len
+    jsr uart_receive_timeout
+    bcc -start
+    sta rx_cmd
+    sta checksum
+    ldy #0
+.:  cpy rx_len
+    beq +
+    jsr uart_receive_timeout
+    bcc -start
+    sta rx_buf, y
+    clc
+    adc checksum
+    sta checksum
+    iny
+    bra -
+.:  jsr uart_receive_timeout
+    bcc -start
+    cmp checksum
+    beq +ok
+    lda #0
+    ldx #RSP_NAK
+    jsr send_packet
+    bra -start
+.ok:
+    rts
+.endproc
+
+; A = a byte received between packets. Matches it against NO CARRIER and redials on a match.
+.proc carrier_check
+    ldy carrier_index
+    cmp no_carrier, y
+    bne +mismatch
+    iny
+    sty carrier_index
+    lda no_carrier, y
+    bne +done
+    jmp reconnect
+.mismatch:
+    ldy #0
+    cmp no_carrier
+    bne +
+    iny
+.:  sty carrier_index
+.done:
+    rts
+.endproc
+
+; The host has gone. Redial until it's back, then tell it where we are. The program stays stopped.
+.proc reconnect
+    ldx #STUB_STACK_SIZE - 1    ; start our stack again, whatever called us
+    txs
+    stz carrier_index
+    stz unload_requested
+.again:
+    lda unload_requested        ; the NMI button while waiting for the PC unloads the debugger
+    beq +
+    jmp local_unload
+.:  jsr stub_connect
+    bcc -again
+    jsr send_stopped
+    jmp command_loop
+.endproc
+
+; A -> UART. Preserves A, X, Y.
+.proc uart_send
+    pha
+.:  lda UART_LSR
+    and #$20
+    beq -
+    pla
+    sta UART_DATA
+    rts
+.endproc
+
+; UART -> A. Preserves X, Y.
+.proc uart_receive
+.:  lda UART_LSR
+    lsr
+    bcc -
+    lda UART_DATA
+    rts
+.endproc
+
+; UART -> A, carry set. Carry clear if nothing comes for about half a second (at 8MHz), so a
+; packet cut off by the link dropping doesn't hold us up. Preserves X, Y.
+.proc uart_receive_timeout
+    stz receive_timeout
+    stz receive_timeout + 1
+    lda #4
+    sta receive_timeout + 2
+.poll:
+    lda UART_LSR
+    lsr
+    bcs +got
+    dec receive_timeout
+    bne -poll
+    dec receive_timeout + 1
+    bne -poll
+    dec receive_timeout + 2
+    bne -poll
+    clc
+    rts
+.got:
+    lda UART_DATA
+    sec
+    rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------
+; Bringing up the modem, called by the loader with the stub bank in. Carry set if connected.
+; ---------------------------------------------------------------------------------------------
+
+; Carry clear on failure, with A saying why: 1 no card, 2 the card isn't answering, 3 no answer from the host.
+.proc stub_connect
+    ; is there a UART? Its scratch register reads back what's written; with no card it's open bus. Checked
+    ; first, as with no card the status register can read as "byte waiting" for ever.
+    lda #$5a
+    sta UART_SCR
+    lda UART_SCR
+    cmp #$5a
+    bne +no_card
+    lda #$a5
+    sta UART_SCR
+    lda UART_SCR
+    cmp #$a5
+    beq +card
+.no_card:
+    lda #1
+    clc
+    rts
+.card:
+    lda #$80                    ; DLAB on
+    sta UART_LCR
+    lda #8                      ; 921600 / 115200: ZiModem's default for the X16 card
+    sta UART_DATA
+    stz UART_IER                ; divisor high
+    lda #$03                    ; 8N1, DLAB off
+    sta UART_LCR
+    stz UART_IER
+    lda #$07                    ; FIFOs on and cleared, trigger level 1
+    sta UART_FCR
+    lda #$0b                    ; DTR, RTS, OUT2
+    sta UART_MCR
+
+    ldx #20
+.retry:
+    phx
+    ldx #<cmd_at
+    ldy #>cmd_at
+    jsr modem_send
+    ldx #<resp_ok
+    ldy #>resp_ok
+    jsr modem_wait
+    plx
+    bcs +ready
+    dex
+    bne -retry
+    lda #2
+    clc
+    rts
+
+.ready:
+    ldx #<cmd_init
+    ldy #>cmd_init
+    jsr modem_send
+    ldx #<resp_ok
+    ldy #>resp_ok
+    jsr modem_wait
+
+    ldx #<cmd_dial
+    ldy #>cmd_dial
+    jsr modem_send
+    ldx #<resp_connect
+    ldy #>resp_connect
+    jsr modem_wait
+    bcc +no_host
+    ; the rest of the CONNECT line, so it isn't taken for a pause once the IRQ hook is in
+    ldx #<resp_eol
+    ldy #>resp_eol
+    jsr modem_wait
+    sec
+    rts
+.no_host:
+    lda #3
+    rts
+.endproc
+
+; X/Y -> zero terminated string to the modem
+.proc modem_send
+    stx source
+    sty source + 1
+.next:
+    lda source: $ffff
+    beq +done
+    jsr uart_send
+    inc source
+    bne -next
+    inc source + 1
+    bra -next
+.done:
+    rts
+.endproc
+
+; X/Y -> zero terminated string to wait for. Carry set if it arrived, clear after a few seconds.
+.proc modem_wait
+    stx pattern
+    sty pattern + 1
+    stx pattern_end
+    sty pattern_end + 1
+    stx first
+    sty first + 1
+    stz index
+    stz timeout
+    stz timeout + 1
+    lda #$28
+    sta timeout + 2
+    ; counts down whether or not bytes come, so a stream of noise can't hold it up for ever
+.poll:
+    lda unload_requested        ; the NMI button while redialling: give up at once, so it unloads now
+    bne +give_up
+    dec timeout
+    bne +check
+    dec timeout + 1
+    bne +check
+    dec timeout + 2
+    bne +check
+.give_up:
+    clc
+    rts
+.check:
+    lda UART_LSR
+    lsr
+    bcc -poll
+    lda UART_DATA
+    ldy index
+    cmp pattern: $ffff, y
+    bne +mismatch
+    iny
+    sty index
+    lda pattern_end: $ffff, y
+    bne -poll
+    sec
+    rts
+.mismatch:
+    stz index
+    cmp first: $ffff
+    bne -poll
+    lda #1
+    sta index
+    bra -poll
+.endproc
+
+.cmd_at:
+    BM.Bytes("AT\r\0");
+; no echo, no telnet translation
+.cmd_init:
+    BM.Bytes("ATE0S62=0\r\0");
+.resp_ok:
+    BM.Bytes("OK\0");
+.no_carrier:
+    BM.Bytes("NO CARRIER\0");
+.resp_eol:
+    .byte 10, 0
+.resp_connect:
+    BM.Bytes("CONNECT\0");
+; ATD"host:port". Not ATDT: in ZiModem the T turns on telnet translation, which doubles $FF.
+.cmd_dial:
+    BM.Bytes("ATD\"");
+.dial_target:
+    .pad 66                     ; host:port, CR, zero: written by the loader
+
+; ---------------------------------------------------------------------------------------------
+; Stub state
+; ---------------------------------------------------------------------------------------------
+.entry_kind:
+    .byte 0         ; 0 IRQ/BRK, 1 NMI
+.in_debugger:
+    .byte 0
+.unload_requested:
+    .byte 0
+.unload_say:
+    .byte 0
+.orig_cbinv:
+    .word 0
+.orig_nminv:
+    .word 0
+.frame_sp:
+    .byte 0
+.stub_sp:
+    .byte 0
+.file_index:
+    .byte 0
+.st_left:
+    .byte 0, 0, 0
+.st_sum:
+    .word 0
+.st_err:
+    .byte 0
+.st_status:
+    .byte 0
+.st_block:
+    .word 0
+.st_count:
+    .word 0
+.wb_ptr:
+    .word 0
+.wb_left:
+    .word 0
+.wb_done:
+    .byte 0
+.rs_want:
+    .byte 0
+.rs_got:
+    .byte 0
+.saved_stack:
+    .pad STUB_STACK_SIZE
+.saved_ctrl:
+    .byte 0
+.saved_fx_ctrl:
+    .byte 0
+.saved_addr0:
+    .byte 0, 0, 0
+.saved_addr1:
+    .byte 0, 0, 0
+.carrier_index:
+    .byte 0
+.receive_timeout:
+    .byte 0, 0, 0
+.saved_ier:
+    .byte 0
+.mem_addr:
+    .word 0
+.mem_bank:
+    .byte 0
+.index:
+    .byte 0
+.timeout:
+    .byte 0, 0, 0
+.checksum:
+    .byte 0
+.tx_len:
+    .byte 0
+.tx_cmd:
+    .byte 0
+.rx_len:
+    .byte 0
+.rx_cmd:
+    .byte 0
+.bp_count:
+    .byte 0
+.bp_installed:
+    .byte 0
+.lost_count:
+    .byte 0
+.lost_list:
+    .pad MAX_BREAKPOINTS
+.bp_lo:
+    .pad MAX_BREAKPOINTS
+.bp_hi:
+    .pad MAX_BREAKPOINTS
+.bp_bank:
+    .pad MAX_BREAKPOINTS
+.bp_orig:
+    .pad MAX_BREAKPOINTS
+.tx_buf:
+    .pad 256
+.rx_buf:
+    .pad 256

@@ -1,0 +1,12 @@
+bin/
+obj/
+TestResults/
+*.user
+.vs/
+artifacts/
+x16/**/app/
+x16/**/bin/
+Directory.Build.user.props
+x16/sample/sdcard/
+tests/scripts/*-back.*
+tests/scripts/nothing.bin

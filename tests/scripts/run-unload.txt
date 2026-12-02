@@ -1,0 +1,6 @@
+# Needs the stub running in the emulator. Run a program, then unload from where it finished:
+# the X16 goes back to BASIC and says so.
+run ../../x16/sample/app/SAMPLE.PRG
+expect A 5
+r
+unload

@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Talks to the BitMagic X16 Remote debugger's stub on a real Commander X16 over its WiFi card: the packet protocol, reading and writing memory and VRAM, breakpoints, stepping (with a 65c02 decoder), pause and reconnecting.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="BitMagic.X16Remote.Tests" />
+  </ItemGroup>
+</Project>

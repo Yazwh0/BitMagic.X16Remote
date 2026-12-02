@@ -1,0 +1,25 @@
+; A small program to debug: calls a subroutine five times and returns the count in A.
+import BM="bm.bmasm";
+
+BM.X16Header();
+
+.proc main
+    stz counter
+    ldx #0
+.loop:
+    jsr add_one
+    inx
+    cpx #5
+    bne -loop
+    lda counter
+    rts
+.endproc
+
+.proc add_one
+    inc counter
+    inc calls
+    rts
+    .var byte calls 0       ; a local: shown in Locals while stopped in add_one
+.endproc
+
+.var byte counter 0

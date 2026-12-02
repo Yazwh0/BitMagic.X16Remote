@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Compiles a BitMagic project in-process, giving the PRG and a source line <-> address map. -->
+  <PropertyGroup>
+    <Description>Builds a BitMagic project in-process and keeps what a debugger needs: the files it makes, a source line to address map, the symbols and the typed variables.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="BitMagic.X16Remote.Tests" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseLocalBitMagic)' == 'true'">
+    <ProjectReference Include="$(BitMagicRoot)BitMagic.X16Compiler\BitMagic.Compiler\BitMagic.Compiler.csproj" />
+    <ProjectReference Include="$(BitMagicRoot)BitMagic.TemplateEngine\BitMagic.TemplateEngine.Compiler\BitMagic.TemplateEngine.Compiler.csproj" />
+    <ProjectReference Include="$(BitMagicRoot)BitMagic.TemplateEngine\BitMagic.TemplateEngine.X16\BitMagic.TemplateEngine.X16.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseLocalBitMagic)' != 'true'">
+    <!-- the same three as the checkout's references: not BitMagic.X16Debugger, which brings the whole emulator -->
+    <PackageReference Include="BitMagic.Compiler" Version="$(BitMagicPackageVersion)" />
+    <!-- GeneratePathProperty for the BM library (bm.bmasm) the template engine looks for in Library next to the app -->
+    <PackageReference Include="BitMagic.TemplateEngine.Compiler" Version="$(BitMagicPackageVersion)" GeneratePathProperty="true" />
+    <PackageReference Include="BitMagic.TemplateEngine.X16" Version="$(BitMagicPackageVersion)" />
+  </ItemGroup>
+
+  <!-- a BitMagic checkout copies it itself; the package has it as content that doesn't reach projects using this one -->
+  <ItemGroup Condition="'$(UseLocalBitMagic)' != 'true'">
+    <None Include="$(PkgBitMagic_TemplateEngine_Compiler)\contentFiles\any\net10.0\Library\BM.bmasm" Link="Library\BM.bmasm" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+
+  <!--
+    And in this package, so a project using it gets the library next to it too. Pack leaves out files from other
+    packages' folders, so it goes via obj.
+  -->
+  <Target Name="PackBmLibrary" BeforeTargets="_GetPackageFiles" Condition="'$(UseLocalBitMagic)' != 'true'">
+    <Copy SourceFiles="$(PkgBitMagic_TemplateEngine_Compiler)\contentFiles\any\net10.0\Library\BM.bmasm" DestinationFolder="$(IntermediateOutputPath)Library" SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <None Include="$(IntermediateOutputPath)Library\BM.bmasm" Pack="true" PackagePath="contentFiles\any\net10.0\Library\" PackageCopyToOutput="true" BuildAction="None" Visible="false" />
+    </ItemGroup>
+  </Target>
+</Project>

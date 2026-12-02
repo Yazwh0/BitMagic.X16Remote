@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The x16remote dotnet tool: a console debugger for the X16 over its WiFi card, `deploy` to write the debugger to
+    an SD card, and `build` for BitMagic projects (CI uses it to build the stub).
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>x16remote</AssemblyName>
+    <Description>Debug programs on a real Commander X16 over its WiFi card from the command line, and write the X16 side of the debugger to an SD card.</Description>
+
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>x16remote</ToolCommandName>
+    <PackageId>BitMagic.X16Remote.Tool</PackageId>
+    <!-- run on whatever .NET is installed, if it's newer than the one built for -->
+    <RollForward>LatestMajor</RollForward>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\BitMagic.X16Remote\BitMagic.X16Remote.csproj" />
+    <ProjectReference Include="..\BitMagic.X16Remote.Build\BitMagic.X16Remote.Build.csproj" />
+  </ItemGroup>
+
+  <!--
+    The X16 side (x16/stub/app, built from x16/stub/project.json, eg with `x16remote build`) goes in a stub folder
+    next to the tool, so `x16remote deploy <sd card>` needs nothing else. Missing until the stub's been built.
+  -->
+  <ItemGroup>
+    <None Include="..\..\x16\stub\app\DEBUG.PRG;..\..\x16\stub\app\DBGSTUB.BIN;..\..\x16\stub\app\DBGTRAMP.BIN"
+          Condition="Exists('..\..\x16\stub\app\DEBUG.PRG')"
+          Link="stub\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+</Project>

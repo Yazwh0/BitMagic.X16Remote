@@ -1,0 +1,25 @@
+{
+  "source": "debug.bmasm",
+  "outputFolder": "app",
+  "autobootRun": true,
+  "wifi": true,
+  "sdCardFiles": [
+    {
+      "source": "app/DBGSTUB.BIN",
+      "destination": "/"
+    },
+    {
+      "source": "app/DBGTRAMP.BIN",
+      "destination": "/"
+    },
+    {
+      "source": "DEBUGHOST.TXT",
+      "destination": "/"
+    }
+  ],
+  "compileOptions": {
+    "binFolder": "bin",
+    "displaySegments": true,
+    "rebuild": true
+  }
+}

@@ -1,0 +1,27 @@
+# Needs the stub running in the emulator. Drops the connection while SPIN.PRG runs and while it's
+# stopped; each time the X16 should stop (or stay stopped), redial and carry on.
+#   SPIN.PRG: $080D inc $0400 / $0810 bne $080D / $0812 inc $0401 / $0815 bra $080D
+run ../../x16/sample/app/SPIN.PRG &
+sleep 1000
+
+# while running: NO CARRIER raises the UART IRQ, the program stops and the stub redials
+drop
+r
+m $0400 2
+go
+sleep 1000
+p
+m $0400 2
+
+# while stopped, with a breakpoint that should be kept
+b $0812
+drop
+bl
+c
+expect PC $0812
+bc $0812
+go
+sleep 500
+p
+m $0400 2
+q

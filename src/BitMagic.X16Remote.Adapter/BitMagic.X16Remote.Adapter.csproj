@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The VS Code debug adapter: DAP over stdin/stdout, driving the X16 over the WiFi card. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>X16RemoteAdapter</AssemblyName>
+    <!-- it ships inside the VS Code extension, not as a package -->
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.VisualStudio.Shared.VSCodeDebugProtocol" Version="17.2.60629.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\BitMagic.X16Remote\BitMagic.X16Remote.csproj" />
+    <ProjectReference Include="..\BitMagic.X16Remote.Build\BitMagic.X16Remote.Build.csproj" />
+  </ItemGroup>
+</Project>

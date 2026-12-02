@@ -1,0 +1,21 @@
+# Needs the stub running in the emulator. SPIN.PRG counts in $0400/$0401 forever.
+# Pauses from the host, then waits for the NMI button (press it in the emulator), then
+# checks it carries on after the NMI by pausing again.
+run ../../x16/sample/app/SPIN.PRG &
+sleep 1500
+p
+m $0400 2
+d
+go
+sleep 1000
+p
+m $0400 2
+go
+# press the NMI button now
+wait
+m $0400 2
+go
+sleep 1000
+p
+m $0400 2
+q

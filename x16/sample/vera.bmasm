@@ -1,0 +1,87 @@
+; Sets VERA's port registers and FX_CTRL to odd values, then checks them over and over, counting
+; any change in $0400 (and loops in $0401/$0402). The debugger reading and writing VRAM while
+; it's stopped mustn't be noticed.
+import BM="bm.bmasm";
+
+BM.X16Header();
+
+.const VERA_ADDR_L  $9f20
+.const VERA_ADDR_M  $9f21
+.const VERA_ADDR_H  $9f22
+.const VERA_CTRL    $9f25
+.const VERA_FX_CTRL $9f29
+
+.proc main
+    stz $0400
+    stz $0401
+    stz $0402
+
+    lda #$04                ; DCSEL 2
+    sta VERA_CTRL
+    lda #$10                ; FX one byte cycling, harmless without data port use
+    sta VERA_FX_CTRL
+
+    lda #$01                ; port 1: $0ABCD, increment 4
+    sta VERA_CTRL
+    lda #$cd
+    sta VERA_ADDR_L
+    lda #$ab
+    sta VERA_ADDR_M
+    lda #$30
+    sta VERA_ADDR_H
+
+    stz VERA_CTRL           ; port 0: $12345, increment 2
+    lda #$45
+    sta VERA_ADDR_L
+    lda #$23
+    sta VERA_ADDR_M
+    lda #$21
+    sta VERA_ADDR_H
+
+    lda #$01                ; leave port 1 selected
+    sta VERA_CTRL
+
+.loop:
+    lda VERA_CTRL
+    cmp #$01
+    bne +bad
+    lda VERA_ADDR_L
+    cmp #$cd
+    bne +bad
+    lda VERA_ADDR_M
+    cmp #$ab
+    bne +bad
+    lda VERA_ADDR_H
+    cmp #$30
+    bne +bad
+
+    stz VERA_CTRL
+    lda VERA_ADDR_L
+    cmp #$45
+    bne +bad
+    lda VERA_ADDR_M
+    cmp #$23
+    bne +bad
+    lda VERA_ADDR_H
+    cmp #$21
+    bne +bad
+
+    lda #$05                ; DCSEL 2, port 1
+    sta VERA_CTRL
+    lda VERA_FX_CTRL
+    cmp #$10
+    bne +bad
+    lda #$01
+    sta VERA_CTRL
+
+    inc $0401
+    bne -loop
+    inc $0402
+    bra -loop
+
+.bad:
+    inc $0400
+    lda #$01
+    sta VERA_CTRL
+    bra -loop
+.endproc

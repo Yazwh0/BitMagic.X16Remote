@@ -1,0 +1,44 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <!-- English only: the translated resource folders would add megabytes to the extension and the tool -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <!-- Your own settings for this machine, eg UseLocalBitMagic or BitMagicRoot. Not in git. -->
+  <Import Project="$(MSBuildThisFileDirectory)Directory.Build.user.props" Condition="Exists('$(MSBuildThisFileDirectory)Directory.Build.user.props')" />
+
+  <PropertyGroup>
+    <!--
+      true: reference the BitMagic projects from a checkout (BitMagicRoot, ../BitMagic by default).
+      false: use the published NuGet packages instead, at BitMagicPackageVersion.
+      Left unset it's true if there's a checkout there and false if not, as in BitMagic.X16Basic.
+    -->
+    <BitMagicRoot Condition="'$(BitMagicRoot)' == ''">$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', 'BitMagic'))</BitMagicRoot>
+    <UseLocalBitMagic Condition="'$(UseLocalBitMagic)' == '' and Exists('$(BitMagicRoot)BitMagic.X16Compiler\BitMagic.Compiler\BitMagic.Compiler.csproj')">true</UseLocalBitMagic>
+    <UseLocalBitMagic Condition="'$(UseLocalBitMagic)' == ''">false</UseLocalBitMagic>
+    <BitMagicPackageVersion Condition="'$(BitMagicPackageVersion)' == ''">0.1.96</BitMagicPackageVersion>
+  </PropertyGroup>
+
+  <!-- NuGet packages: only src/ is packed, see IsPackable in the adapter and test projects -->
+  <PropertyGroup>
+    <Version Condition="'$(Version)' == ''">0.1.0</Version>
+    <Authors>Yazwh0</Authors>
+    <Company>BitMagic</Company>
+    <PackageProjectUrl>https://bitmagic.org/remote/</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/Yazwh0/BitMagic.X16Remote</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>commander-x16;x16;6502;65c02;bitmagic;debugger;hardware;wifi</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageOutputPath>$(MSBuildThisFileDirectory)artifacts\packages</PackageOutputPath>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(IsPackable)' != 'false'">
+    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
+</Project>

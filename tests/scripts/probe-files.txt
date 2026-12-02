@@ -1,0 +1,44 @@
+# One-off probe of CMDR-DOS syntax through the raw file commands (fo, fr, fw, fc). Needs the stub
+# running in the emulator; leaves TESTDIR, HELLO.TXT and MixedCase.txt on the card.
+# Probing CMDR-DOS through the stub's file commands
+r
+fo 15 8 15
+fr 15
+fc 15
+fo 2 8 0 $
+fr 2
+fc 2
+fo 2 8 0 $=L
+fr 2
+fc 2
+fo 15 8 15 MD:TESTDIR
+fr 15
+fc 15
+fo 2 8 1 //TESTDIR/:HELLO.TXT
+fw 2 HELLO WORLD
+fc 2
+fo 2 8 1 MixedCase.txt
+fw 2 mixed
+fc 2
+fo 15 8 15
+fr 15
+fc 15
+fo 2 8 0 $=L
+fr 2
+fc 2
+fo 2 8 0 $//TESTDIR/:*
+fr 2
+fc 2
+fo 2 8 0 $=L://TESTDIR/:*
+fr 2
+fc 2
+fo 2 8 2 //TESTDIR/:HELLO.TXT
+fr 2
+fc 2
+fo 2 8 2 NOSUCHFILE
+fo 15 8 15
+fr 15
+fr 2
+fc 2
+fc 15
+r

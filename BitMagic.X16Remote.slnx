@@ -1,0 +1,21 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/BitMagic.X16Remote.Adapter/BitMagic.X16Remote.Adapter.csproj" />
+    <Project Path="src/BitMagic.X16Remote.Build/BitMagic.X16Remote.Build.csproj" />
+    <Project Path="src/BitMagic.X16Remote/BitMagic.X16Remote.csproj" />
+    <Project Path="src/X16Remote/X16Remote.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/BitMagic.X16Remote.Tests/BitMagic.X16Remote.Tests.csproj" />
+  </Folder>
+  <Project Path="../BitMagic/BitMagic.Libraries/BitMagic.Common/BitMagic.Common.csproj" />
+  <Project Path="../BitMagic/BitMagic.TemplateEngine/BitMagic.TemplateEngine.Compiler/BitMagic.TemplateEngine.Compiler.csproj" />
+  <Project Path="../BitMagic/BitMagic.TemplateEngine/BitMagic.TemplateEngine.Objects/BitMagic.TemplateEngine.Objects.csproj" />
+  <Project Path="../BitMagic/BitMagic.TemplateEngine/BitMagic.TemplateEngine.X16/BitMagic.TemplateEngine.X16.csproj" />
+  <Project Path="../BitMagic/BitMagic.TemplateEngine/Bitmagic.TemplateEngine/BitMagic.TemplateEngine.csproj" />
+  <Project Path="../BitMagic/BitMagic.X16Compiler/BitMagic.Compiler.Cpu/BitMagic.Compiler.Cpu.csproj" />
+  <Project Path="../BitMagic/BitMagic.X16Compiler/BitMagic.Compiler/BitMagic.Compiler.csproj" />
+  <Project Path="../BitMagic/BitMagic.X16Compiler/BitMagic.Cpu/BitMagic.Cpu.csproj" />
+  <Project Path="../BitMagic/BitMagic.X16Compiler/BitMagic.Machines/BitMagic.Machines.csproj" />
+  <Project Path="../BitMagic/BitMagic.X16Debugger/BitMagic.ImageHelper/BitMagic.ImageHelper.csproj" />
+</Solution>

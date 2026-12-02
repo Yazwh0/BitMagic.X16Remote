@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <NoWarn>$(NoWarn);MSTEST0037</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.VisualStudio.Shared.VSCodeDebugProtocol" Version="17.2.60629.1" />
+    <PackageReference Include="MSTest" Version="4.0.2" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\BitMagic.X16Remote\BitMagic.X16Remote.csproj" />
+    <ProjectReference Include="..\..\src\BitMagic.X16Remote.Build\BitMagic.X16Remote.Build.csproj" />
+    <!-- the end-to-end tests run the adapter itself: build it first, without referencing it -->
+    <ProjectReference Include="..\..\src\BitMagic.X16Remote.Adapter\BitMagic.X16Remote.Adapter.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

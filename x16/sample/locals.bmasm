@@ -1,0 +1,29 @@
+; Locals: worker has its own variables, shown in the Locals view while stopped in it.
+import BM="bm.bmasm";
+
+BM.X16Header();
+
+.proc main
+    ldx #3
+.loop:
+    jsr worker
+    dex
+    bne -loop
+    lda total
+    rts
+.endproc
+
+.var byte total 0
+
+.proc worker
+    jmp start
+    .var ushort calls 0
+    .var byte step 2
+.start:
+    inc calls
+    lda total
+    clc
+    adc step
+    sta total
+    rts
+.endproc

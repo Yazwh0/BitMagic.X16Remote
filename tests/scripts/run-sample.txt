@@ -1,0 +1,38 @@
+# Needs the stub running in the emulator (x16/stub/project.json). SAMPLE.PRG:
+#   $080D stz counter / $0810 ldx #0 / $0812 jsr add_one / $0815 inx / $0816 cpx #5
+#   $0818 bne / $081A lda counter / $081D rts / $081E add_one: inc counter / $0821 inc calls / $0824 rts
+#   $0825 calls / $0826 counter
+r
+m $0342 40
+
+# the stub keeps $0100-$0117 aside while stopped and puts it back
+w $0100 $11 $22
+expect $0100 $11
+
+# straight through
+run ../../x16/sample/app/SAMPLE.PRG
+expect A 5
+
+# breakpoint in the subroutine, then step around
+b $081E
+run ../../x16/sample/app/SAMPLE.PRG
+expect PC $081E
+s
+expect PC $0821
+s
+expect PC $0815
+n
+expect PC $0816
+c
+expect PC $081E
+expect $0826 1
+o
+expect PC $0815
+expect X 1
+d $080D 10
+bc $081E
+c
+expect A 5
+expect $0100 $11
+expect $0101 $22
+q
