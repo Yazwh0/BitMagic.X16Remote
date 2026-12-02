@@ -115,7 +115,9 @@ On the X16 itself, pressing the NMI button while it's waiting for VS Code does t
 - The program can't use the WiFi card while it's being debugged.
 - Time doesn't stop when it's stopped: timers and audio carry on, and missed interrupts aren't
   replayed.
-- A program that replaces the KERNAL's BRK or NMI vectors takes the debugger with it.
+- A program that replaces the KERNAL's BRK vector takes the debugger with it. The IRQ and NMI
+  vectors are only for pausing: replace the IRQ one without chaining on and Pause stops working,
+  replace the NMI one and the NMI button does.
 
 ## Without VS Code
 
