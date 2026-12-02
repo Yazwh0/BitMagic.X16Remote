@@ -1,70 +1,68 @@
 # BitMagic.X16Remote
 
-An on-system debugger for the Commander X16. A small stub on the X16 talks to the host PC over
-the WiFi card; the host does the rest. The X16's screen and VRAM are left alone while stopped.
+Debug programs on a real Commander X16 over its WiFi card, and reach its SD card, from VS Code or a
+terminal. A small stub on the X16 talks to the PC; the PC does the rest. The X16's screen and VRAM are
+left alone while it's stopped, so it's made for code that needs the real machine, such as hardware
+the emulator doesn't have.
 
-See [plan.md](plan.md) for the design and status.
+- **VS Code**: the [BitMagic X16 Remote](vscode/README.md) extension: source level debugging, and the
+  SD card in the Explorer.
+- **Terminal**: the `x16remote` tool (`dotnet tool install -g BitMagic.X16Remote.Tool`): a console
+  debugger, writing the SD card, and the SD card over FTP. See [its README](src/X16Remote/README.md).
+- **Documentation**: [bitmagic.org/remote](https://bitmagic.org/remote/).
+
+[plan.md](plan.md) has the design, the protocol and the status.
+
+## What's here
+
+| Folder | What it is |
+| ------ | ---------- |
+| `x16/stub` | The X16 side, in BitMagic `.bmasm`: `DEBUG.PRG` (the loader), `DBGSTUB.BIN` (the stub, in a RAM bank) and `DBGTRAMP.BIN` (40 bytes of interrupt handler). |
+| `src/BitMagic.X16Remote` | The protocol, the debugger logic, file access through the stub, and the FTP server. NuGet: `BitMagic.X16Remote`. |
+| `src/BitMagic.X16Remote.Build` | Builds a BitMagic project in process, with a source map. NuGet: `BitMagic.X16Remote.Build`. |
+| `src/X16Remote` | The `x16remote` tool. NuGet: `BitMagic.X16Remote.Tool`, with the X16 side inside. |
+| `src/BitMagic.X16Remote.Adapter` | The debug adapter the extension runs. |
+| `vscode` | The VS Code extension. |
+| `x16/sample` | Small programs to debug, and a VS Code launch configuration. |
+| `tests` | Unit tests, end-to-end tests against the emulator, and console scripts (`tests/scripts`). |
 
 ## Building
 
 - The X16 side: build `x16/stub/project.json` with BitMagic, the x16m MCP's `build_project`, or
-  `dotnet run --project src/X16Remote -- build x16/stub/project.json`.
-  It writes `DEBUG.PRG`, `DBGSTUB.BIN` and `DBGTRAMP.BIN` to `x16/stub/app`.
-- The host: `dotnet build`, `dotnet test tests/BitMagic.X16Remote.Tests`.
+  `dotnet run --project src/X16Remote -- build x16/stub/project.json`. It writes `DEBUG.PRG`,
+  `DBGSTUB.BIN` and `DBGTRAMP.BIN` to `x16/stub/app`.
+- The PC side: `dotnet build`, then `dotnet test tests/BitMagic.X16Remote.Tests`.
 
-## Using it
+With a BitMagic checkout next to this one (`../BitMagic`), the projects use it; otherwise they use
+BitMagic's NuGet packages, at `BitMagicPackageVersion` in `Directory.Build.props`. Add
+`-p:UseLocalBitMagic=false` to build against the packages either way.
 
-Put the files on the SD card with your settings:
+## Trying it without an X16
 
-```
-dotnet run --project src/X16Remote -- deploy x16/stub/app <sd card folder> --bank 63 --host 192.168.1.10 --port 6464
-```
+The BitMagic emulator has the WiFi card too.
 
-This also writes `DEBUGHOST.TXT`, one line of `host:port` that `DEBUG.PRG` dials in place of the
-address patched into it. Edit it to point the card at another machine (a name works too, and without
-a port it's 6464).
+1. Run `x16/stub/project.json` in the emulator. Its `DEBUGHOST.TXT` makes it dial `127.0.0.1:6464`.
+2. Either run `dotnet run --project src/X16Remote` (add `--ftp` for the SD card over FTP), or try the
+   extension: `npm install` and `npm run compile` in `vscode/`, open `vscode/` in VS Code and press F5
+   (Run Extension). It opens `x16/sample`; press F5 there, or open the X16 SD Card view.
 
-Start the host, then `LOAD "DEBUG.PRG"` and `RUN` on the X16:
-
-```
-dotnet run --project src/X16Remote -- --port 6464
-```
-
-Once the X16 has connected, type `help` for the commands: registers, memory, disassembly,
-breakpoints, step into/over/out, continue, pause, VRAM (`vm`/`vw`) and `run file.prg`. Press the
-NMI button to stop a running program.
-
-If the network drops, the X16 holds the program, redials, and carries on when the host is back.
-
-## VS Code
-
-`vscode/` is a VS Code extension, **BitMagic X16 Remote** (debug type `x16remote`), so you can
-debug in VS Code as normal: breakpoints on source lines, stepping, registers, memory and
-disassembly. It runs the debug adapter in `src/BitMagic.X16Remote.Adapter`, which builds the
-project with BitMagic's compiler, waits for the X16 to dial in, uploads the program and runs it.
-See [vscode/README.md](vscode/README.md).
-
-To try it from this repo:
-
-1. `dotnet build`, then in `vscode/`: `npm install` and `npm run compile`.
-2. Open `vscode/` in VS Code and press F5 (Run Extension). It opens `x16/sample`.
-3. Start the stub: run `x16/stub/project.json` in the BitMagic emulator (its DEBUGHOST.TXT makes it dial `127.0.0.1`), or
-   `RUN` `DEBUG.PRG` on a real X16.
-4. In the new window, set a breakpoint in `sample.bmasm` and press F5.
-
-To package it: `dotnet build src/BitMagic.X16Remote.Adapter -c Release`, then in `vscode/`
+To package the extension: `dotnet build src/BitMagic.X16Remote.Adapter -c Release`, then in `vscode/`
 `npm run vscode:prepublish` and `npx @vscode/vsce package`.
+
+## Tests
+
+`dotnet test tests/BitMagic.X16Remote.Tests` runs the unit tests. The end-to-end tests drive the debug
+adapter against the stub running in the emulator, so they only run with `X16REMOTE_E2E=1`: start
+`x16/stub/project.json` in the emulator first. The scripts in `tests/scripts` do the same through the
+console (`x16remote --script <file>`, from that folder).
 
 ## Releasing
 
-`.github/workflows/workflow.yml` builds and tests every push and pull request, against BitMagic's NuGet
-packages (`BitMagicPackageVersion` in `Directory.Build.props`). It builds the X16 side with
-`x16remote build`, so it needs no X16D. A tag like `v0.2.0` publishes that version:
+`.github/workflows/workflow.yml` builds and tests every push and pull request, and builds the X16 side
+with `x16remote build`, so it needs no X16D. A tag like `v0.2.0` publishes that version:
 
-- NuGet: `BitMagic.X16Remote` (the protocol and debugger), `BitMagic.X16Remote.Build` (the in-process
-  build) and `BitMagic.X16Remote.Tool` (the `x16remote` tool, with the X16 side inside it).
+- NuGet: `BitMagic.X16Remote`, `BitMagic.X16Remote.Build` and `BitMagic.X16Remote.Tool`.
 - The extension, to the VS Marketplace and Open VSX.
 
-The end-to-end tests don't run in CI, as they need the stub running in the emulator. Before tagging, run
-`x16/stub/project.json` in BitMagic's emulator and then `X16REMOTE_E2E=1 dotnet test tests/BitMagic.X16Remote.Tests`.
-To check a build against the packages rather than a BitMagic checkout, add `-p:UseLocalBitMagic=false`.
+Publishing uses trusted publishing (OIDC) for all three stores, with `NUGET_USER` the only secret. The
+end-to-end tests don't run in CI (the emulator needs a display), so run them before tagging.

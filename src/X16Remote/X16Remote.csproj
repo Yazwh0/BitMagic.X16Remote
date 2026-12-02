@@ -15,6 +15,12 @@
     <RollForward>LatestMajor</RollForward>
   </PropertyGroup>
 
+  <!-- its own README on NuGet, for people using the tool rather than working on it -->
+  <ItemGroup>
+    <None Remove="$(MSBuildThisFileDirectory)..\..\README.md" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\BitMagic.X16Remote\BitMagic.X16Remote.csproj" />
     <ProjectReference Include="..\BitMagic.X16Remote.Build\BitMagic.X16Remote.Build.csproj" />

@@ -4,6 +4,7 @@
     "description": "Debug BitMagic programs on a real Commander X16 over its WiFi card, including code for hardware the emulator doesn't have: breakpoints by source line, stepping, variables, memory and disassembly, from VS Code.",
     "version": "0.1.0",
     "publisher": "yazwh0",
+    "preview": true,
     "icon": "icon.png",
     "license": "GPL-3.0-or-later",
     "homepage": "https://bitmagic.org/remote/",
