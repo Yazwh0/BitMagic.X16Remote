@@ -1,5 +1,10 @@
 # Changes
 
+## 0.1.1 (preview)
+
+- The icon now matches the other BitMagic extensions'.
+- The README says only the BRK vector is essential.
+
 ## 0.1.0 (preview)
 
 The first version. Tested against the BitMagic emulator's WiFi card, not yet on a real X16.

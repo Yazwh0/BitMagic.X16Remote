@@ -2,7 +2,7 @@
     "name": "bitmagic-x16remote",
     "displayName": "BitMagic X16 Remote",
     "description": "Debug BitMagic programs on a real Commander X16 over its WiFi card, including code for hardware the emulator doesn't have: breakpoints by source line, stepping, variables, memory and disassembly, from VS Code.",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "publisher": "yazwh0",
     "preview": true,
     "icon": "icon.png",
