@@ -18,14 +18,17 @@ class Connection {
     session: vscode.DebugSession | undefined;
     available = false;
     reason: string | undefined;
+    /** Which X16: its name on the network, or its address. */
+    x16: string | undefined;
 
     private readonly changed = new vscode.EventEmitter<void>();
     readonly onDidChange = this.changed.event;
 
-    set(session: vscode.DebugSession | undefined, available: boolean, reason?: string) {
+    set(session: vscode.DebugSession | undefined, available: boolean, reason?: string, x16?: string) {
         this.session = session;
         this.available = available;
         this.reason = reason;
+        this.x16 = session ? x16 : undefined;
         vscode.commands.executeCommand('setContext', 'x16remote.sdCardConnected', !!session && available);
         this.changed.fire();
     }
@@ -235,6 +238,8 @@ export function register(context: vscode.ExtensionContext, startSession: () => T
     connection.set(undefined, false);
 
     const view = vscode.window.createTreeView('x16remote.sdCard', { treeDataProvider: tree, dragAndDropController: tree, canSelectMany: true });
+    // which X16 the card is on, beside the view's title
+    connection.onDidChange(() => view.description = connection.x16 ? `on ${connection.x16}` : undefined);
 
     const folderOf = (item?: Item) => !item ? '/' : item.entry.isDirectory ? item.sdPath : parentOf(item.sdPath);
 
@@ -245,7 +250,7 @@ export function register(context: vscode.ExtensionContext, startSession: () => T
         // the adapter says when the card can be used: once the X16 has connected with nothing running
         vscode.debug.onDidReceiveDebugSessionCustomEvent(e => {
             if (e.session.type === 'x16remote' && e.event === 'x16SdCard')
-                connection.set(e.session, !!e.body?.available, e.body?.reason);
+                connection.set(e.session, !!e.body?.available, e.body?.reason, e.body?.x16);
         }),
         vscode.debug.onDidTerminateDebugSession(session => {
             if (session === connection.session)

@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { execFile } from 'child_process';
 import * as sdCard from './sdCard';
+import { X16Relay } from './relay';
 
 // The debug adapter (C#) does the work: it builds the project, waits for the X16 to dial in over the
 // WiFi card and talks DAP to VS Code. This starts it, and writes the debugger to an SD card.
@@ -47,7 +48,9 @@ class AdapterFactory implements vscode.DebugAdapterDescriptorFactory {
 }
 
 class ConfigurationProvider implements vscode.DebugConfigurationProvider {
-    resolveDebugConfiguration(folder: vscode.WorkspaceFolder | undefined, config: vscode.DebugConfiguration): vscode.ProviderResult<vscode.DebugConfiguration> {
+    constructor(private readonly relay: X16Relay) { }
+
+    async resolveDebugConfiguration(folder: vscode.WorkspaceFolder | undefined, config: vscode.DebugConfiguration): Promise<vscode.DebugConfiguration | undefined> {
         // F5 with no launch.json: debug the folder's project.json, or the open .bmasm file
         if (!config.type && !config.request && !config.name) {
             const project = folder ? path.join(folder.uri.fsPath, 'project.json') : '';
@@ -66,6 +69,9 @@ class ConfigurationProvider implements vscode.DebugConfigurationProvider {
 
         config.port ??= setting('port', 6464);
         config.ioAccess ??= setting<string[]>('ioAccess', []);
+        // waiting for the X16 in the background: the session gets its connection through a local port
+        if (this.relay.listening && config.relay === undefined)
+            config.relay = await this.relay.portForSession();
         return config;
     }
 }
@@ -157,7 +163,9 @@ async function deploy(context: vscode.ExtensionContext) {
 
     const port = setting('port', 6464);
     const bank = setting('bank', 63);
-    const args = [adapter, 'deploy', stub, destination[0].fsPath, '--bank', `${bank}`, '--port', `${port}`, ...hostArgs(host)];
+    const handler = setting('handlerAddress', '').trim();
+    const args = [adapter, 'deploy', stub, destination[0].fsPath, '--bank', `${bank}`, '--port', `${port}`, ...hostArgs(host),
+        ...(handler ? ['--handler', handler] : [])];
     execFile(setting('dotnetPath', 'dotnet'), args, (error, stdout, stderr) => {
         if (error)
             vscode.window.showErrorMessage(`X16 Remote: couldn't write the debugger: ${stderr || error.message}`);
@@ -167,9 +175,18 @@ async function deploy(context: vscode.ExtensionContext) {
 }
 
 export function activate(context: vscode.ExtensionContext) {
+    // waits for the X16 while VS Code is open, so it can connect before a session starts
+    const relay = new X16Relay();
+    const listen = () => setting('listen', true) ? relay.start(setting('port', 6464)) : relay.stop();
+    listen();
+    context.subscriptions.push(relay, vscode.workspace.onDidChangeConfiguration(e => {
+        if (e.affectsConfiguration('x16remote.listen') || e.affectsConfiguration('x16remote.port'))
+            listen();
+    }));
+
     context.subscriptions.push(
         vscode.debug.registerDebugAdapterDescriptorFactory('x16remote', new AdapterFactory(context)),
-        vscode.debug.registerDebugConfigurationProvider('x16remote', new ConfigurationProvider()),
+        vscode.debug.registerDebugConfigurationProvider('x16remote', new ConfigurationProvider(relay)),
         vscode.commands.registerCommand('x16remote.deploy', () => deploy(context)),
         vscode.commands.registerCommand('x16remote.setHost', () => setHost(context)),
     );

@@ -1,5 +1,25 @@
 # Changes
 
+## 0.1.2
+
+No longer a preview: it's now been used on a real X16.
+
+- Works with ROM R46 and earlier, as shipped on many X16s. Their screen editor uses the memory the debugger's
+  handler went in, which left blank lines on the screen and could corrupt the debugger, so on those it goes at the
+  top of golden RAM ($07E9) instead. The X16 says where: `HANDLER AT $0342, 23 BYTES`.
+- The handler is down from 40 bytes to 23, and can be put anywhere in fixed RAM with the
+  `x16remote.handlerAddress` setting, for a program that needs the RAM it takes.
+- VS Code waits for the X16 in the background (`x16remote.listen`), so it can connect before you start
+  debugging. The status bar shows when it's connected, and F5 uses it straight away.
+- Stop ends the program on the X16, so its SD card can be used straight after.
+- Shows which X16 you're connected to (its name on the network, or its address) in the Debug Console, the call
+  stack and the SD card view. The X16 shows which PC it connected to.
+- Pause works from the very first run.
+- On R46 and earlier, renaming a file from the SD card view says why it can't (those ROMs can only rename in
+  the current folder) instead of failing with a syntax error.
+
+Write the debugger to the SD card again after updating: the X16 side has changed.
+
 ## 0.1.1 (preview)
 
 - The icon now matches the other BitMagic extensions'.

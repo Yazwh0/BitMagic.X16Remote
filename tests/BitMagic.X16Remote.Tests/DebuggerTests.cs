@@ -94,7 +94,7 @@ public class DebuggerTests
     public async Task Unload_FromTheExitReturnsToBasic_ElseCarriesOn()
     {
         var target = new FakeTarget();
-        var debugger = new RemoteDebugger(target, target.Stop(RemoteDebugger.ExitBrk + 2, 0x30));
+        var debugger = new RemoteDebugger(target, target.Stop(StubInfo.OldExitBrk + 2, 0x30));
         target.Memory[Frame.Address(target.FrameSp, Frame.Size)] = 0x40;
         target.Memory[Frame.Address(target.FrameSp, Frame.Size) + 1] = 0x09;
         var sp = target.FrameSp;
@@ -114,7 +114,7 @@ public class DebuggerTests
     {
         // the loader stops with JSR exit_brk: its return address is just above the frame
         var target = new FakeTarget();
-        var debugger = new RemoteDebugger(target, target.Stop(RemoteDebugger.ExitBrk + 2, 0x30));
+        var debugger = new RemoteDebugger(target, target.Stop(StubInfo.OldExitBrk + 2, 0x30));
         Assert.IsTrue(debugger.AtExit);
         target.Memory[Frame.Address(target.FrameSp, Frame.Size)] = 0x40;       // return to $0941 (JSR pushed $0940)
         target.Memory[Frame.Address(target.FrameSp, Frame.Size) + 1] = 0x09;
@@ -145,6 +145,48 @@ public class DebuggerTests
         Assert.AreEqual(StopKind.Breakpoint, stop.Kind);
         Assert.AreEqual((ushort)0x0820, debugger.State.Pc);
         Assert.AreEqual(0x20, target.Memory[Frame.Address(target.FrameSp, Frame.PcLow)], "the PC in the frame is moved back too");
+    }
+
+    [TestMethod]
+    public async Task EndProgram_GoesBackToHowItWasBeforeTheProgram()
+    {
+        // idle: stopped on the handler's exit BRK, as after connecting
+        var target = new FakeTarget { FrameSp = 0xe0 };
+        var debugger = new RemoteDebugger(target, target.Stop(StubInfo.OldExitBrk + 2, 0x30));
+        Assert.IsTrue(debugger.AtExit);
+        Assert.IsFalse(debugger.CanEndProgram, "nothing running");
+
+        // start a program, which stops part way, on a breakpoint
+        debugger.AddBreakpoint(new BreakpointLocation(0x0820, 0));
+        target.Runs = _ => 0x0820;
+        var stop = await debugger.StartAsync(0x0810);
+        Assert.AreEqual(StopKind.Breakpoint, stop.Kind);
+        Assert.IsTrue(debugger.CanEndProgram);
+
+        // end it: the frame goes back where it was, aimed at the exit BRK, with no breakpoints in
+        target.Runs = installed =>
+        {
+            Assert.IsEmpty(installed, "no breakpoints while it runs to the exit BRK");
+            Assert.AreEqual((byte)0xe0, target.FrameSp, "the stack as it was before the program");
+            Assert.AreEqual(StubInfo.OldExitBrk & 0xff, target.Memory[Frame.Address(0xe0, Frame.PcLow)]);
+            Assert.AreEqual(StubInfo.OldExitBrk >> 8, target.Memory[Frame.Address(0xe0, Frame.PcHigh)]);
+            return StubInfo.OldExitBrk;
+        };
+        var ended = await debugger.EndProgramAsync();
+
+        Assert.AreEqual(StopKind.Exited, ended.Kind);
+        Assert.IsTrue(debugger.AtExit, "nothing part way through: the KERNAL is free for files");
+        Assert.IsFalse(debugger.CanEndProgram);
+    }
+
+    [TestMethod]
+    public async Task EndProgram_NeedsToKnowWhereItStarted()
+    {
+        // connected to an X16 already part way through a program another session started
+        var target = new FakeTarget();
+        var debugger = new RemoteDebugger(target, target.Stop(0x0820, 0x30));
+        Assert.IsFalse(debugger.CanEndProgram);
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => debugger.EndProgramAsync());
     }
 
     [TestMethod]
@@ -230,7 +272,7 @@ public class DebuggerTests
     [TestMethod]
     public async Task Exit_IsRecognised()
     {
-        var target = new FakeTarget { Runs = _ => RemoteDebugger.ExitBrk };
+        var target = new FakeTarget { Runs = _ => StubInfo.OldExitBrk };
         var debugger = new RemoteDebugger(target, target.Stop(0x0810, 0x00));
 
         var stop = await debugger.StartAsync(0x0900);
@@ -257,6 +299,31 @@ public class DebuggerTests
         // 10 SYS2061
         byte[] basic = [0x0b, 0x08, 0x0a, 0x00, 0x9e, (byte)'2', (byte)'0', (byte)'6', (byte)'1', 0, 0, 0];
         Assert.AreEqual((ushort)2061, Prg.SysAddress(basic));
+    }
+
+    [TestMethod]
+    public void Deploy_HandlerAddress()
+    {
+        // the block as built: bank, two 64 byte addresses, then the handler's address
+        var loader = new byte[] { 1, 8 }.Concat("X16RCFG"u8.ToArray()).Concat(new byte[1 + Deploy.DialLength * 2 + 2]).ToArray();
+        var handlerAt = 9 + 1 + Deploy.DialLength * 2;
+
+        var chosen = Deploy.Configure(loader, 63, "mypc", 6464, handler: 0x1000);
+        Assert.AreEqual(0x00, chosen[handlerAt]);
+        Assert.AreEqual(0x10, chosen[handlerAt + 1]);
+
+        var automatic = Deploy.Configure(chosen, 63, "mypc", 6464);
+        Assert.AreEqual(0, automatic[handlerAt] | automatic[handlerAt + 1], "none given: the loader chooses");
+
+        Assert.AreEqual((ushort)0x07e9, Deploy.ParseHandler("$07E9"));
+        Assert.AreEqual((ushort)0x1000, Deploy.ParseHandler("0x1000"));
+        Assert.AreEqual((ushort)4096, Deploy.ParseHandler("4096"));
+        Assert.IsNull(Deploy.ParseHandler(""));
+        Assert.IsNull(Deploy.ParseHandler("auto"));
+        Assert.ThrowsExactly<ArgumentException>(() => Deploy.ParseHandler("$0080"), "zero page");
+        Assert.ThrowsExactly<ArgumentException>(() => Deploy.ParseHandler("$9EF0"), "runs into I/O");
+        Assert.ThrowsExactly<ArgumentException>(() => Deploy.ParseHandler("$A000"), "banked");
+        Assert.ThrowsExactly<ArgumentException>(() => Deploy.ParseHandler("here"));
     }
 
     [TestMethod]

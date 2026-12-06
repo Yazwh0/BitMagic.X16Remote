@@ -70,7 +70,7 @@ public class DapEndToEndTests
                 ConfigurationProperties = new Dictionary<string, JToken?>
                 {
                     ["program"] = Repo("x16", "sample", "project.json"),
-                    ["port"] = 6464,
+                    ["port"] = EmulatorPort.Port,
                 }
             }, _ => { }, (_, e) => throw e);
             Assert.IsTrue(initialized.Wait(TimeSpan.FromSeconds(60)), $"No initialized event.\n{Log()}");
@@ -338,6 +338,64 @@ public class DapEndToEndTests
         StringAssert.Contains(error.Message, "WiFi card");
     }
 
+    [TestMethod]
+    [Timeout(240_000)]
+    public void Relay_TheX16ConnectedBeforeTheSession()
+    {
+        if (Environment.GetEnvironmentVariable("X16REMOTE_E2E") != "1")
+            Assert.Inconclusive("Set X16REMOTE_E2E=1 and start the stub in the emulator.");
+
+        // play the extension's part: wait for the X16 with no session running, and hold its connection
+        var x16Listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Any, EmulatorPort.Port);
+        x16Listener.Start();
+        System.Net.Sockets.TcpClient x16;
+        try
+        {
+            var accepting = x16Listener.AcceptTcpClientAsync();
+            Assert.IsTrue(accepting.Wait(TimeSpan.FromSeconds(60)), "The emulator's X16 didn't dial in.");
+            x16 = accepting.Result;
+        }
+        finally
+        {
+            x16Listener.Stop();
+        }
+        var x16Address = ((System.Net.IPEndPoint)x16.Client.RemoteEndPoint!).Address.MapToIPv4().ToString();
+        System.Threading.Thread.Sleep(2000);      // it's sent its first stop by now, which has to be passed on
+
+        // then a session: the adapter connects to a local port, gets the header and everything from the X16
+        var local = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        local.Start();
+        var relayPort = ((System.Net.IPEndPoint)local.LocalEndpoint).Port;
+        var joined = Task.Run(async () =>
+        {
+            using var adapter = await local.AcceptTcpClientAsync();
+            local.Stop();
+            var toAdapter = adapter.GetStream();
+            var fromX16 = x16.GetStream();
+            await toAdapter.WriteAsync(System.Text.Encoding.ASCII.GetBytes($"X16RELAY {x16Address}\n"));
+            // as the extension does: when the session's over, the X16's connection goes too
+            await Task.WhenAny(fromX16.CopyToAsync(toAdapter), toAdapter.CopyToAsync(fromX16));
+            x16.Dispose();
+        });
+
+        var source = Repo("x16", "sample", "sample.bmasm");
+        using var session = new Session(AdapterPath());
+        var host = session.Host;
+        session.Launch(source, relay: relayPort);
+        host.SendRequestSync(new SetBreakpointsRequest(new Source { Path = source }) { Breakpoints = [new SourceBreakpoint(19)] });
+        host.SendRequestSync(new ConfigurationDoneRequest());
+        Assert.AreEqual(StoppedEvent.ReasonValue.Breakpoint, session.NextStop(60).Reason, session.Log());
+
+        // which X16, from the relay's header
+        StringAssert.Contains(session.Log(), "X16 connected: ");
+        StringAssert.Contains(session.Log(), x16Address);   // with its name, if the network has one
+        var thread = host.SendRequestSync(new ThreadsRequest()).Threads.Single();
+        StringAssert.Contains(thread.Name, x16Address);
+
+        host.SendRequestSync(new DisconnectRequest { TerminateDebuggee = true });
+        Assert.IsTrue(joined.Wait(TimeSpan.FromSeconds(10)), "the relay ends with the session");
+    }
+
     /// <summary>The adapter running in its own process, talked to over DAP.</summary>
     private sealed class Session : IDisposable
     {
@@ -398,12 +456,14 @@ public class DapEndToEndTests
         public StoppedEvent NextStop(int seconds = 30) =>
             _stops.TryTake(out var stop, TimeSpan.FromSeconds(seconds)) ? stop : throw new AssertFailedException($"No stop.\n{Log()}");
 
-        public void Launch(string program, int port = 6464, string[]? ioAccess = null)
+        public void Launch(string program, int port = EmulatorPort.Port, string[]? ioAccess = null, int? relay = null)
         {
             Host.SendRequestSync(new InitializeRequest("tests"));
             var properties = new Dictionary<string, JToken?> { ["program"] = program, ["port"] = port };
             if (ioAccess != null)
                 properties["ioAccess"] = new JArray(ioAccess);
+            if (relay != null)
+                properties["relay"] = relay.Value;
             Host.SendRequest<LaunchArguments>(new LaunchRequest { ConfigurationProperties = properties }, _ => { }, (_, e) => throw e);
             Assert.IsTrue(_initialized.Wait(TimeSpan.FromSeconds(60)), $"No initialized event.\n{Log()}");
         }

@@ -8,9 +8,8 @@ differently on the X16.
 
 Full documentation: [bitmagic.org/remote](https://bitmagic.org/remote/).
 
-> **Preview.** So far it's been tested against the BitMagic emulator's WiFi card, which runs the real
-> ZiModem firmware, but not yet on a real X16. If something doesn't work on yours, please
-> [open an issue](https://github.com/Yazwh0/BitMagic.X16Remote/issues).
+If something doesn't work on your X16, please
+[open an issue](https://github.com/Yazwh0/BitMagic.X16Remote/issues).
 
 ## What you need
 

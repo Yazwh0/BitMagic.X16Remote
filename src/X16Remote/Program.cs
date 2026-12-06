@@ -5,7 +5,7 @@ using BitMagic.X16Remote.Ftp;
 
 // x16remote [--port 6464] [--script file] [--io range]... [--ftp] [--ftp-port 2121] [--ftp-address 127.0.0.1]
 //     wait for the X16, then take commands; optionally serve its SD card over FTP
-// x16remote deploy [<from>] <to> [--bank 63] [--host name or address] [--port 6464]
+// x16remote deploy [<from>] <to> [--bank 63] [--host name or address] [--port 6464] [--handler $07E9]
 // x16remote hostfile <to> [--host name or address] [--port 6464]
 // x16remote build <project.json or .bmasm> [<to>]
 
@@ -24,10 +24,12 @@ if (args.Length > 0 && args[0] is "help" or "--help" or "-h")
             --ftp serves the X16's SD card over FTP, on 127.0.0.1:2121 unless --ftp-port/--ftp-address say
             otherwise. Any user name and password work and nothing is encrypted, so keep it on localhost.
             Files can only be reached while no program is part way through on the X16.
-        x16remote deploy [<from>] <to> [--bank 63] [--host name or address] [--port 6464]
+        x16remote deploy [<from>] <to> [--bank 63] [--host name or address] [--port 6464] [--handler $07E9]
             Write the debugger (DEBUG.PRG, DBGSTUB.BIN, DBGTRAMP.BIN, DEBUGHOST.TXT) to an SD card or folder.
             <from> defaults to the copy that comes with this tool. Without --host the X16 dials this PC's
             name if the network's DNS knows it, else its address; with a name, the address is the fallback.
+            --handler puts the debugger's 23 byte handler at that address in fixed RAM, for a program that
+            needs the RAM it would otherwise take ($0342 on ROM R47 and later, $07E9 on R46 and earlier).
         x16remote hostfile <to> [--host name or address] [--port 6464]
             Write just DEBUGHOST.TXT, to point an SD card that already has the debugger at this PC (or the
             --host given). DEBUG.PRG reads it in place of the address it was written with.
@@ -464,6 +466,7 @@ static async Task<int> RunDeploy(string[] args)
     byte bank = 63;
     string? host = null;
     var port = 6464;
+    ushort? handler = null;
     var folders = new List<string>();
     for (var i = 0; i < args.Length; i++)
     {
@@ -472,6 +475,10 @@ static async Task<int> RunDeploy(string[] args)
             case "--bank": bank = byte.Parse(args[++i]); break;
             case "--host": host = args[++i]; break;
             case "--port": port = int.Parse(args[++i]); break;
+            case "--handler":
+                try { handler = Deploy.ParseHandler(args[++i]); }
+                catch (ArgumentException e) { Console.Error.WriteLine(e.Message); return 2; }
+                break;
             case var option when option.StartsWith("--"): Console.Error.WriteLine($"Unknown option '{option}'"); return 2;
             default: folders.Add(args[i]); break;
         }
@@ -487,7 +494,7 @@ static async Task<int> RunDeploy(string[] args)
     };
     if (from == null || to == null)
     {
-        Console.Error.WriteLine("deploy [<folder with the built files>] <destination, eg the SD card> [--bank 63] [--host name or address] [--port 6464]");
+        Console.Error.WriteLine("deploy [<folder with the built files>] <destination, eg the SD card> [--bank 63] [--host name or address] [--port 6464] [--handler $07E9]");
         return 2;
     }
     if (!File.Exists(Path.Combine(from, Deploy.Files[0])))
@@ -503,7 +510,7 @@ static async Task<int> RunDeploy(string[] args)
         (host, fallback) = (choice.Primary, choice.Fallback);
         Console.WriteLine(choice.Reason);
     }
-    Deploy.Write(from, to, bank, host, port, fallback);
+    Deploy.Write(from, to, bank, host, port, fallback, handler);
     Console.WriteLine($"Wrote {string.Join(", ", Deploy.AllFiles)} to {to}: bank {bank}, dialling {host}:{port}{(fallback != null ? $", else {fallback}:{port}" : "")}");
     return 0;
 }

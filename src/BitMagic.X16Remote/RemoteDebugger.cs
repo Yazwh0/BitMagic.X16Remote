@@ -38,9 +38,14 @@ public enum StepKind { Into, Over, Out }
 /// </summary>
 public sealed class RemoteDebugger
 {
-    /// <summary>The BRK at the end of the low RAM handler, that Run gives the program as its return address.</summary>
-    public const ushort ExitBrk = 0x0369;
-    public const ushort HandlerStart = 0x0342;
+    /// <summary>
+    /// The BRK at the end of the stub's handler in fixed RAM, that Run gives the program as its return address.
+    /// The loader puts the handler where the ROM leaves room ($0342 on R47 on, golden RAM on R46), and says where.
+    /// </summary>
+    public ushort ExitBrk => _stub?.ExitBrk ?? StubInfo.OldExitBrk;
+
+    /// <summary>The first byte of the stub's handler: it runs from HandlerStart to ExitBrk.</summary>
+    public ushort HandlerStart => _stub?.HandlerStart ?? StubInfo.OldHandlerStart;
 
     private readonly IX16Target _target;
     private readonly SortedSet<BreakpointLocation> _breakpoints = new(Comparer<BreakpointLocation>.Create((a, b) =>
@@ -128,7 +133,7 @@ public sealed class RemoteDebugger
     {
         if (!CanPlace(location.Address))
             throw new ArgumentException($"${location.Address:X4} is ROM or I/O, it can't hold a breakpoint.");
-        if (location.Address is >= HandlerStart and <= ExitBrk)
+        if (location.Address >= HandlerStart && location.Address <= ExitBrk)
             throw new ArgumentException($"${location.Address:X4} is the debugger's own handler.");
         return _breakpoints.Add(location);
     }
@@ -202,6 +207,36 @@ public sealed class RemoteDebugger
     /// returned. Nothing is part way through, so the KERNAL is free, eg for files.
     /// </summary>
     public bool AtExit => State.Reason == StopReason.Brk && State.Pc == ExitBrk + 2;
+
+    // the frame on the exit BRK from before the program started, see StartAsync
+    private (byte FrameSp, byte[] Frame)? _idle;
+
+    /// <summary>Whether a program started here is part way through and can be ended with <see cref="EndProgramAsync"/>.</summary>
+    public bool CanEndProgram => !AtExit && _idle != null;
+
+    /// <summary>
+    /// Ends a program part way through, as if it had returned: the stack goes back to how it was before the
+    /// program started, and the X16 runs into the handler's exit BRK, which stops it with nothing part way
+    /// through (so the KERNAL is free, eg for files). What the program changed (memory, VERA, vectors) stays.
+    /// Only for a program started by this debugger, which knows how things were before it.
+    /// </summary>
+    public async Task<StopEvent> EndProgramAsync(CancellationToken cancellationToken = default)
+    {
+        if (AtExit)
+            return new StopEvent(StopKind.Exited, ExitBrk, State, []);
+        if (_idle is not { } idle)
+            throw new InvalidOperationException("The program wasn't started by this debugger, so there's nothing to go back to. Reset the X16 and run DEBUG.PRG again.");
+
+        var frame = (byte[])idle.Frame.Clone();
+        frame[Frame.PcLow] = (byte)ExitBrk;
+        frame[Frame.PcHigh] = (byte)(ExitBrk >> 8);
+        frame[Frame.P] = (byte)(frame[Frame.P] & ~0x08); // no decimal
+        await WriteMappedAsync(0, (ushort)Frame.Address(idle.FrameSp, 0), frame, cancellationToken);
+        State = new StopInfo { Reason = State.Reason, FrameSp = idle.FrameSp, Frame = frame, LostBreakpoints = [] };
+
+        // no breakpoints: the only BRK it meets is the handler's own
+        return await ResumeAsync([], [], cancellationToken, idle.FrameSp);
+    }
 
     public async Task<StopEvent> ContinueAsync(CancellationToken cancellationToken = default)
     {
@@ -415,6 +450,10 @@ public sealed class RemoteDebugger
     /// <summary>Starts code at <paramref name="entry"/> as a subroutine that returns into the debugger.</summary>
     public async Task<StopEvent> StartAsync(ushort entry, CancellationToken cancellationToken = default)
     {
+        // how things were with nothing running, for ending the program early (EndProgramAsync)
+        if (AtExit)
+            _idle = (State.FrameSp, (byte[])State.Frame.Clone());
+
         // move the frame down two bytes and put the return address under it. The stub runs on its
         // own stack at $0100-$0117, so this doesn't touch it.
         var newSp = (byte)(State.FrameSp - 2);
@@ -422,7 +461,7 @@ public sealed class RemoteDebugger
         frame[Frame.PcLow] = (byte)entry;
         frame[Frame.PcHigh] = (byte)(entry >> 8);
         frame[Frame.P] = (byte)(frame[Frame.P] & ~0x18); // no decimal, no B
-        const ushort returnAddress = ExitBrk - 1; // RTS adds one
+        var returnAddress = (ushort)(ExitBrk - 1); // RTS adds one
         var stack = frame.Concat(new[] { (byte)(returnAddress & 0xff), (byte)(returnAddress >> 8) }).ToArray();
         await WriteMappedAsync(0, (ushort)Frame.Address(newSp, 0), stack, cancellationToken);
         State = new StopInfo { Reason = State.Reason, FrameSp = newSp, Frame = frame, LostBreakpoints = [] };

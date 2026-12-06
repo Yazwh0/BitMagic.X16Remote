@@ -34,6 +34,9 @@ internal sealed partial class RemoteAdapter : DebugAdapterBase
     private int _port = 6464;
     private bool _stopOnEntry;
     private IoAccess _io = IoAccess.None;
+    private string? _x16Name;
+    // a local port where the extension passes through the X16's connection, when it's waiting for it in the background
+    private int? _relayPort;
 
     private X16Link? _link;
     private RemoteDebugger? _debugger;
@@ -89,6 +92,7 @@ internal sealed partial class RemoteAdapter : DebugAdapterBase
     {
         var properties = arguments.ConfigurationProperties;
         _port = properties.GetValueOrDefault("port")?.Value<int?>() ?? 6464;
+        _relayPort = properties.GetValueOrDefault("relay")?.Value<int?>();
         _unloadOnConnect = properties.GetValueOrDefault("unload")?.Value<bool?>() ?? false;
         _sdCardOnly = _unloadOnConnect || (properties.GetValueOrDefault("sdCard")?.Value<bool?>() ?? false);
         if (_sdCardOnly)
@@ -163,7 +167,10 @@ internal sealed partial class RemoteAdapter : DebugAdapterBase
 
             try
             {
-                _link = await X16Link.ListenAsync(_port, null, _closing.Token);
+                // the extension may be waiting for the X16 already, and pass its connection through
+                _link = _relayPort is { } relay
+                    ? await X16Link.ConnectRelayAsync(relay, _closing.Token)
+                    : await X16Link.ListenAsync(_port, null, _closing.Token);
             }
             catch (SocketException e) when (e.SocketErrorCode == SocketError.AddressAlreadyInUse)
             {
@@ -174,7 +181,9 @@ internal sealed partial class RemoteAdapter : DebugAdapterBase
             _link.Log += message => Log(message + "\n");
             var initial = await _link.WaitForStopAsync(_closing.Token).WaitAsync(TimeSpan.FromSeconds(20), _closing.Token);
             var hello = await _link.HelloAsync(_closing.Token);
-            Log($"X16 connected: stub v{hello.Version} in bank {hello.Bank}.\n");
+            // which X16, for telling machines apart: its name on the network, or its address
+            _x16Name = await _link.DescribeRemoteAsync();
+            Log($"X16 connected: {_x16Name}, stub v{hello.Version} in bank {hello.Bank}.\n");
             if (hello.Version != StubVersion)
                 Tell($"DEBUG.PRG on the X16's SD card is from a different version (v{hello.Version}, this needs v{StubVersion}). Write it again with \"X16 Remote: Write the Debugger to an SD Card\".");
             EndProgress();
@@ -454,17 +463,54 @@ internal sealed partial class RemoteAdapter : DebugAdapterBase
 
     protected override DisconnectResponse HandleDisconnectRequest(DisconnectArguments arguments)
     {
-        if (_debugger != null && !_exited && !_sdCardOnly && !_unloaded)
-            Log("The X16 stops the program and waits for the next session: press F5 to start again.\n");
+        // Stop ends the program (VS Code asks for that unless told to leave it), so the X16 is left with
+        // nothing part way through and its SD card can be used
+        if (arguments.TerminateDebuggee != false)
+            EndProgramOnStop();
+        else if (_debugger != null && !_exited && !_sdCardOnly && !_unloaded)
+            Log("The X16 keeps the program stopped where it is. Its SD card can't be used until the program ends, or the X16 is reset.\n");
         Close();
         return new DisconnectResponse();
     }
 
     protected override TerminateResponse HandleTerminateRequest(TerminateArguments arguments)
     {
+        EndProgramOnStop();
         Close();
         Protocol.SendEvent(new TerminatedEvent());
         return new TerminateResponse();
+    }
+
+    /// <summary>
+    /// Ends a program part way through when debugging stops, pausing it first if it's running. Only this session
+    /// can: it knows how things were before the program started. Otherwise the X16 would be left mid program,
+    /// with its KERNAL (and so its SD card) unusable until it's reset.
+    /// </summary>
+    private void EndProgramOnStop()
+    {
+        var debugger = _debugger;
+        if (debugger == null || _exited || _sdCardOnly || _unloaded || _link is not { Connected: true })
+            return;
+        try
+        {
+            if (_running is { } running)
+            {
+                Wait(() => debugger.PauseAsync());
+                if (!running.Wait(TimeSpan.FromSeconds(3)))
+                {
+                    Log("The X16 didn't stop, so the program carries on: its interrupts may be off. Press its NMI button to stop it, or reset it.\n");
+                    return;
+                }
+            }
+            if (!debugger.CanEndProgram)
+                return;
+            Wait(() => debugger.EndProgramAsync().WaitAsync(TimeSpan.FromSeconds(5)));
+            Log("Ended the program on the X16. It's waiting for the next session (press F5), and its SD card can be used.\n");
+        }
+        catch (Exception e)
+        {
+            Log($"Couldn't end the program on the X16 ({e.Message}). Reset it and run DEBUG.PRG again to use its SD card.\n");
+        }
     }
 
     /// <summary>Drops the link. The X16 keeps the program stopped and redials, ready for the next session.</summary>
@@ -548,7 +594,7 @@ internal sealed partial class RemoteAdapter : DebugAdapterBase
         lock (_lock)
         {
             var wanted = _sourceBreakpoints.Values.SelectMany(a => a).Concat(_instructionBreakpoints)
-                .Where(a => a is < RemoteDebugger.HandlerStart or > RemoteDebugger.ExitBrk)
+                .Where(a => a < debugger.HandlerStart || a > debugger.ExitBrk)
                 .Select(debugger.LocationFor).ToHashSet();
             foreach (var existing in debugger.Breakpoints.ToList())
                 if (!wanted.Contains(existing))
@@ -563,7 +609,7 @@ internal sealed partial class RemoteAdapter : DebugAdapterBase
     #region State
 
     protected override ThreadsResponse HandleThreadsRequest(ThreadsArguments arguments) =>
-        new([new Microsoft.VisualStudio.Shared.VSCodeDebugProtocol.Messages.Thread(ThreadId, "X16")]);
+        new([new Microsoft.VisualStudio.Shared.VSCodeDebugProtocol.Messages.Thread(ThreadId, _x16Name == null ? "X16" : $"X16 {_x16Name}")]);
 
     protected override StackTraceResponse HandleStackTraceRequest(StackTraceArguments arguments)
     {

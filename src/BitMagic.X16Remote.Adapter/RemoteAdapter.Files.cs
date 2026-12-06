@@ -39,7 +39,7 @@ internal sealed partial class RemoteAdapter
     private void SendFilesState()
     {
         var reason = WhyNoFiles();
-        Protocol.SendEvent(new FilesEvent { Available = reason == null, Reason = reason });
+        Protocol.SendEvent(new FilesEvent { Available = reason == null, Reason = reason, X16 = _x16Name });
     }
 
     private async Task HandleFilesAsync(IRequestResponder<FilesArguments, FilesResponse> responder)
@@ -162,4 +162,6 @@ internal sealed class FilesEvent : DebugEvent
 
     [JsonProperty("available")] public bool Available { get; set; }
     [JsonProperty("reason")] public string? Reason { get; set; }
+    /// <summary>Which X16 this is: its name on the network, or its address.</summary>
+    [JsonProperty("x16")] public string? X16 { get; set; }
 }

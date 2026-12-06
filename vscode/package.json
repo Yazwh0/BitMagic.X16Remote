@@ -2,9 +2,8 @@
     "name": "bitmagic-x16remote",
     "displayName": "BitMagic X16 Remote",
     "description": "Debug BitMagic programs on a real Commander X16 over its WiFi card, including code for hardware the emulator doesn't have: breakpoints by source line, stepping, variables, memory and disassembly, from VS Code.",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "publisher": "yazwh0",
-    "preview": true,
     "icon": "icon.png",
     "license": "GPL-3.0-or-later",
     "homepage": "https://bitmagic.org/remote/",
@@ -40,7 +39,8 @@
         "onCommand:x16remote.openSdCard",
         "onView:x16remote.sdCard",
         "onFileSystem:x16sd",
-        "onCommand:x16remote.unload"
+        "onCommand:x16remote.unload",
+        "workspaceContains:**/*.bmasm"
     ],
     "contributes": {
         "breakpoints": [
@@ -121,6 +121,17 @@
                     "minimum": 1,
                     "maximum": 255,
                     "description": "The RAM bank the debugger's stub lives in on the X16. Your program mustn't use it."
+                },
+                "x16remote.listen": {
+                    "type": "boolean",
+                    "default": true,
+                    "markdownDescription": "Wait for the X16 whenever VS Code is open on a BitMagic workspace, so it can connect before you start debugging (F5 then uses it straight away). The status bar shows when it's connected. If the port is in use (eg by another VS Code window), debug sessions wait for it themselves instead."
+                },
+                "x16remote.handlerAddress": {
+                    "type": "string",
+                    "default": "",
+                    "pattern": "^(|auto|\\$[0-9A-Fa-f]{1,4}|0x[0-9A-Fa-f]{1,4}|[0-9]{1,5})$",
+                    "markdownDescription": "Where the debugger's 23 byte handler goes in fixed RAM on the X16, eg `$1000`. Empty to let it choose: `$0342` on ROM R47 and later, `$07E9` (the top of golden RAM) on R46 and earlier. Set it if your program needs that RAM. Write the debugger to the SD card again after changing it."
                 },
                 "x16remote.ioAccess": {
                     "type": "array",

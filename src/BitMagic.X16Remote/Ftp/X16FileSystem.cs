@@ -101,8 +101,25 @@ public sealed partial class X16FileSystem(IKernalFiles files, SemaphoreSlim gate
     public async Task DeleteAsync(string path, CancellationToken cancellationToken = default) =>
         Dos.ThrowIfNoneRemoved(await CommandAsync(Dos.Scratch(path), cancellationToken), path, "no such file");
 
-    public Task RenameAsync(string from, string to, CancellationToken cancellationToken = default) =>
-        CommandAsync(Dos.Rename(from, to), cancellationToken);
+    public async Task RenameAsync(string from, string to, CancellationToken cancellationToken = default)
+    {
+        var command = Dos.Rename(from, to);
+        try
+        {
+            await CommandAsync(command, cancellationToken);
+        }
+        catch (RemoteFileException e) when (e.Message.StartsWith(command + ": 33,", StringComparison.Ordinal))
+        {
+            // the name's already been checked, so a syntax error is the ROM: R46 and earlier can only rename to a
+            // plain name in the DOS's current folder, and the folder has to be given (the current one isn't known)
+            throw new RemoteFileException(RemoteFileException.BadName, OldRomRename);
+        }
+    }
+
+    public const string OldRomRename =
+        "This X16's ROM can't rename files here: R46 and earlier can only rename a file in the X16's current folder, " +
+        "by its name alone. Rename it on the X16 instead (DOS\"CD:/FOLDER\" then DOS\"R:NEW.PRG=OLD.PRG\"), " +
+        "or update the ROM to R47 or later.";
 
     public Task MakeDirectoryAsync(string path, CancellationToken cancellationToken = default) =>
         CommandAsync(Dos.MakeDirectory(path), cancellationToken);

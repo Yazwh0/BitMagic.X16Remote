@@ -46,7 +46,7 @@ import BM="bm.bmasm";
 .const MACPTR $ff44              ; block read: A = count, X/Y = where, C clear; C set if unsupported
 .const MCIOUT $feb1              ; block write, the same
 
-.const PROTOCOL_VERSION 1
+.const PROTOCOL_VERSION 2         ; 2: HELLO says where the handler is (it moves with the ROM)
 .const SYNC $a5
 .const MAX_BREAKPOINTS 64
 .const STUB_STACK_SIZE 24
@@ -79,18 +79,37 @@ import BM="bm.bmasm";
 ; file names go here for the KERNAL, which can't read them from the stub's bank: just above the
 ; stub's own stack, below where the program's stack has got to (the host checks there's room)
 .const FILE_NAME $0118
+
+; while stopped, the bottom of the stub's own stack area ($0100-$0117, kept and put back) holds the code
+; for reaching other RAM banks: it switches our bank out, so it can't run from the bank. The stub's stack
+; grows down from $0117 to just above it.
+.const FAR_CODE    $0100        ; stx RAM_BANK / lda-or-sta abs / ldx #bank / stx RAM_BANK / rts
+.const FAR_OP      $0102        ; patched: lda abs ($ad) or sta abs ($8d)
+.const FAR_ADDRESS $0103
+
+; leaving the stub, the code that puts the program's bank back and returns through the frame is
+; written just under the frame, with a gap so an NMI arriving while it runs can't push over it
+.const EXIT_SIZE 7
+.const EXIT_GAP  8
+
+; where the handler goes on R46 and older, which have no room for it at $0342: the top of golden RAM
+.const HANDLER_GOLDEN $07e9
 .const RSP_STOPPED   $90
 .const RSP_NAK       $ee
 
 ; ---------------------------------------------------------------------------------------------
-; The low RAM handler, exactly 40 bytes at $0342 (free in the ROM's RAM map, between the KERNAL
-; vectors and the screen editor's variables).
+; The handler in fixed RAM, 23 bytes: only what's entered while the stub's bank may not be in. The
+; loader puts it where the ROM leaves room: $0342 on R47 and later (between the KERNAL vectors and
+; the screen editor's variables), the top of golden RAM on R46 and older (whose screen editor table is
+; at $0334-$0371), or where deploy says. It's built at $0342, but nothing in it depends on where it is:
+; the loader patches irq_chain and tramp_bank, and the stub learns its address.
 ;
 ; Entry with carry clear: IRQ/BRK frame, from cinv (only when the UART has data, ie the host
 ; wants a pause) or cbinv. Carry set: NMI frame, from nminv. Either way the program's RAM bank is
-; pushed and the stub bank switched in.
+; pushed and the stub bank switched in. The way out (exit_to_program) and the far bank access are
+; written into page 1 by the stub when it needs them.
 ; ---------------------------------------------------------------------------------------------
-.segment TRAMP $0342 $28 DBGTRAMP.BIN
+.segment TRAMP $0342 $17 DBGTRAMP.BIN
 
 .irq_tramp:
     lda UART_LSR
@@ -108,27 +127,18 @@ import BM="bm.bmasm";
     sta RAM_BANK
     jmp stub_entry
 
-; stack: program's RAM bank, then an IRQ frame
-.tramp_exit:
-    pla
-    sta RAM_BANK
-    ply
-    plx
-    pla
-    rti                         ; to IRQ_RET, which restores the ROM bank and A
-
-; one byte from/to another RAM bank, X is the bank. far_op is patched to lda/sta abs.
-.far_access:
-    stx RAM_BANK
-.far_op:
-    lda far_address: $ffff
-    ldx far_bank: #$00
-    stx RAM_BANK
-    rts
-
 ; a program started by the debugger returns here, which stops in the debugger
 .exit_brk:
     .byte $00
+
+; where each part is in the handler, wherever the loader puts it
+.const H_IRQ       0
+.const H_IRQ_CHAIN 7
+.const H_BRK       9
+.const H_NMI       11
+.const H_BANK      16
+.const H_EXIT      22
+.const HANDLER_SIZE 23
 
 ; ---------------------------------------------------------------------------------------------
 ; The loader
@@ -148,6 +158,8 @@ BM.X16Header();
     .pad 64                     ; PC's address, so deploy (or DEBUGHOST.TXT) has to give it
 .cfg_fallback:                  ; tried in turn with cfg_dial when the PC doesn't answer; empty for none
     .pad 64
+.cfg_handler:                   ; where the handler goes in fixed RAM; 0 to let the loader choose
+    .byte 0, 0
 
 .proc loader
     ldx #<msg_title
@@ -162,6 +174,32 @@ BM.X16Header();
     jmp bad_rom
 .:  dex
     bpl -
+
+    ; R46 and older keep the screen editor's line table (ldtb1) at $0334-$0371, over $0342 where the
+    ; handler goes on later ROMs: there it would mark screen rows as joined (so a CR skips a row), and the
+    ; editor would write over it when the screen clears or scrolls. R47 shrank the table to 8 bytes at
+    ; $036A. So on those the handler goes in golden RAM instead. The KERNAL's version byte ($FF80, bank 0)
+    ; is the release number (R46's is $2E), minus the number for a pre-release build ($D2 for one built as
+    ; 46), or $FF for a custom build, which can't be told apart and is taken as new.
+    sei
+    lda ROM_BANK
+    pha
+    stz ROM_BANK
+    ldx $ff80
+    pla
+    sta ROM_BANK
+    cli
+    cpx #$ff
+    beq +rom_ok
+    txa
+    bpl +                       ; a release: the number as it is
+    eor #$ff                    ; a pre-release: negate it
+    inc
+.:  cmp #47
+    bcs +rom_ok
+    lda #1
+    sta rom_is_old
+.rom_ok:
 
     jsr read_host_file
 
@@ -189,21 +227,59 @@ BM.X16Header();
     jmp load_failed
 .:
 
-    ; handler to $0342
+    ; where the handler goes: where deploy said, or $0342, or golden RAM on an older ROM (see above)
+    lda cfg_handler
+    ora cfg_handler + 1
+    beq +choose
+    lda cfg_handler
+    sta handler_base
+    lda cfg_handler + 1
+    sta handler_base + 1
+    bra +chosen
+.choose:
+    lda rom_is_old
+    beq +chosen                 ; handler_base is $0342 as built
+    lda #<HANDLER_GOLDEN
+    sta handler_base
+    lda #>HANDLER_GOLDEN
+    sta handler_base + 1
+.chosen:
+    jsr say_handler
+
+    ; the handler there
     lda #12
     ldx #<name_tramp
     ldy #>name_tramp
     jsr SETNAM
-    ldx #<irq_tramp
-    ldy #>irq_tramp
+    ldx handler_base
+    ldy handler_base + 1
     jsr load_named
     bcc +
     jmp load_failed
 .:
-
     lda cfg_bank
-    sta tramp_bank
-    sta far_bank
+    ldy #H_BANK
+    jsr patch_handler
+
+    ; and the stub told where it is, and its own bank (its bank is in)
+    lda cfg_bank
+    sta stub_bank
+    lda handler_base
+    sta handler_start
+    lda handler_base + 1
+    sta handler_start + 1
+    lda #H_IRQ
+    jsr handler_address
+    stx handler_irq
+    sty handler_irq + 1
+    lda #H_EXIT
+    jsr handler_address
+    stx handler_exit
+    sty handler_exit + 1
+    lda #H_EXIT + 2             ; the PC in the frame after the exit BRK
+    jsr handler_address
+    stx handler_exit_ret
+    sty handler_exit_ret + 1
 
     ; keep trying until the PC answers, saying what's wrong whenever that changes. With a fallback
     ; address, each attempt that fails switches to the other one.
@@ -248,7 +324,12 @@ BM.X16Header();
     jmp try_connect
 .connected:
 
-    ; the vectors as they are, for unloading (the IRQ one is kept in the handler, as irq_chain)
+    ; the vectors as they are, for unloading (the stub's bank is still in)
+    sei
+    lda CINV
+    sta orig_cinv
+    lda CINV + 1
+    sta orig_cinv + 1
     lda CBINV
     sta orig_cbinv
     lda CBINV + 1
@@ -258,38 +339,50 @@ BM.X16Header();
     lda NMINV + 1
     sta orig_nminv + 1
 
+    ; hook the vectors: the IRQ handler chains on to the KERNAL's for anything but the UART
+    lda CINV
+    ldy #H_IRQ_CHAIN
+    jsr patch_handler
+    lda CINV + 1
+    ldy #H_IRQ_CHAIN + 1
+    jsr patch_handler
+    lda #H_IRQ
+    jsr handler_address
+    stx CINV
+    sty CINV + 1
+    lda #H_BRK
+    jsr handler_address
+    stx CBINV
+    sty CBINV + 1
+    lda #H_NMI
+    jsr handler_address
+    stx NMINV
+    sty NMINV + 1
+    lda #H_EXIT
+    jsr handler_address
+    stx exit_vector
+    sty exit_vector + 1
+    cli
+
     lda saved_bank
     sta RAM_BANK
 
-    ; hook the vectors
-    sei
-    lda CINV
-    sta irq_chain
-    lda CINV + 1
-    sta irq_chain + 1
-    lda #<irq_tramp
-    sta CINV
-    lda #>irq_tramp
-    sta CINV + 1
-    lda #<brk_tramp
-    sta CBINV
-    lda #>brk_tramp
-    sta CBINV + 1
-    lda #<nmi_tramp
-    sta NMINV
-    lda #>nmi_tramp
-    sta NMINV + 1
-    cli
-
+    ; which PC: the address that answered
     ldx #<msg_ready
     ldy #>msg_ready
+    jsr print
+    ldx last_dialled
+    ldy last_dialled + 1
+    jsr print
+    ldx #<msg_newline
+    ldy #>msg_newline
     jsr print
 
     ; into the debugger, stopped where a finished program stops, so the host knows nothing is part
     ; way through (and the KERNAL is free for files). A jump, not a JSR: the return address above the
     ; frame is then BASIC's, so continuing (or unloading) from there goes back to BASIC, even after a
     ; program has been loaded over this code.
-    jmp exit_brk
+    jmp (exit_vector)
 
 .bad_rom:
     ldx #<msg_bad_rom
@@ -314,6 +407,8 @@ BM.X16Header();
     ldy #>cfg_fallback
 .:  stx dial_source
     sty dial_source + 1
+    stx last_dialled            ; for saying which PC answered
+    sty last_dialled + 1
     ldx #0
 .:  lda dial_source: $ffff, x
     beq +
@@ -345,6 +440,8 @@ BM.X16Header();
 
 .dial_which:
     .byte 0
+.last_dialled:
+    .byte 0, 0
 .dial_announced:
     .byte 0, 0
 
@@ -540,8 +637,74 @@ BM.X16Header();
     rts
 .endproc
 
+; says where the handler is going, eg "HANDLER AT $0342" (the stub's bank is in)
+.proc say_handler
+    ldx #<msg_handler
+    ldy #>msg_handler
+    jsr say
+    lda saved_bank
+    sta RAM_BANK
+    lda handler_base + 1
+    jsr print_hex
+    lda handler_base
+    jsr print_hex
+    ldx #<msg_handler_size
+    ldy #>msg_handler_size
+    jsr print
+    lda cfg_bank
+    sta RAM_BANK
+    rts
+.endproc
+
+; A as two hex digits
+.proc print_hex
+    pha
+    lsr
+    lsr
+    lsr
+    lsr
+    jsr digit
+    pla
+    and #$0f
+.digit:
+    cmp #10
+    bcc +
+    adc #6                      ; carry is set: 10 and up become A to F
+.:  adc #$30
+    jmp BSOUT
+.endproc
+
+; handler_base + A -> X (low), Y (high)
+.proc handler_address
+    clc
+    adc handler_base
+    tax
+    lda handler_base + 1
+    adc #0
+    tay
+    rts
+.endproc
+
+; A -> the handler, Y bytes in
+.proc patch_handler
+    pha
+    lda handler_base
+    sta target
+    lda handler_base + 1
+    sta target + 1
+    pla
+    sta target: $ffff, y
+    rts
+.endproc
+
 .saved_bank:
     .byte 0
+.rom_is_old:                    ; R46 or older: no room for the handler at $0342
+    .byte 0
+.handler_base:                  ; where the handler is going; $0342 unless chosen otherwise
+    .byte <$0342, >$0342
+.exit_vector:                   ; the handler's exit BRK, to stop in the debugger once connected
+    .byte 0, 0
 .irq_ret_bytes:
     .byte $68, $85, $01, $68, $40
 .name_stub:
@@ -552,7 +715,11 @@ BM.X16Header();
 .msg_title:
     BM.Bytes("BITMAGIC X16 REMOTE CONTROL\r\0");
 .msg_ready:
-    BM.Bytes("CONNECTED\r\0");
+    BM.Bytes("CONNECTED TO \0");
+.msg_handler:
+    BM.Bytes("HANDLER AT $\0");
+.msg_handler_size:              ; HANDLER_SIZE
+    BM.Bytes(", 23 BYTES\r\0");
 .msg_bad_rom:
     BM.Bytes("UNSUPPORTED ROM\r\0");
 .msg_load_failed:
@@ -635,6 +802,15 @@ BM.X16Header();
     ldx #STUB_STACK_SIZE - 1
     txs
 
+    ; the far bank access goes at the bottom of that, under our stack (see FAR_CODE)
+    ldx #FAR_SIZE - 1
+.:  lda far_code, x
+    sta FAR_CODE, x
+    dex
+    bpl -
+    lda stub_bank
+    sta FAR_CODE + 6
+
     stz carrier_index
     jsr remove_breakpoints
 
@@ -694,7 +870,7 @@ BM.X16Header();
 .cmd_hello:
     lda #PROTOCOL_VERSION
     sta tx_buf
-    lda far_bank
+    lda stub_bank
     sta tx_buf + 1
     lda #MAX_BREAKPOINTS
     sta tx_buf + 2
@@ -704,7 +880,15 @@ BM.X16Header();
     sta tx_buf + 4
     lda #STUB_STACK_SIZE
     sta tx_buf + 5
-    lda #6
+    lda handler_start           ; where the handler is: it moves with the ROM
+    sta tx_buf + 6
+    lda handler_start + 1
+    sta tx_buf + 7
+    lda handler_exit
+    sta tx_buf + 8
+    lda handler_exit + 1
+    sta tx_buf + 9
+    lda #10
     ldx #RSP_HELLO
     jsr send_packet
     jmp command_loop
@@ -786,7 +970,7 @@ BM.X16Header();
     sta $0100, x
     dex
     bpl -
-    jmp tramp_exit
+    jmp exit_to_program
 
 ; ---------------------------------------------------------------------------------------------
 ; Files, through the KERNAL: OPEN, CHRIN, CHROUT, CLOSE on a logical file the host picks. The host
@@ -804,18 +988,18 @@ BM.X16Header();
     stx stub_sp
     ldx frame_sp
     txs
-    lda irq_chain
+    lda orig_cinv
     sta CINV
-    lda irq_chain + 1
+    lda orig_cinv + 1
     sta CINV + 1
     stz tx_buf
     stz tx_buf + 1
     jsr file_dispatch           ; -> A = reply length
     sta tx_len
     sei
-    lda #<irq_tramp
+    lda handler_irq
     sta CINV
-    lda #>irq_tramp
+    lda handler_irq + 1
     sta CINV + 1
     ldx stub_sp
     txs
@@ -1312,10 +1496,10 @@ BM.X16Header();
     stz unload_say
     ldx frame_sp
     lda $0101 + 10, x
-    cmp #<(exit_brk + 2)
+    cmp handler_exit_ret
     bne +go
     lda $0101 + 11, x
-    cmp #>(exit_brk + 2)
+    cmp handler_exit_ret + 1
     bne +go
     clc                         ; PC = the return address above the frame, plus one
     lda $0101 + 12, x
@@ -1343,9 +1527,9 @@ BM.X16Header();
 
 .unload:
     sei
-    lda irq_chain
+    lda orig_cinv
     sta CINV
-    lda irq_chain + 1
+    lda orig_cinv + 1
     sta CINV + 1
     lda orig_cbinv
     sta CBINV
@@ -1364,7 +1548,35 @@ BM.X16Header();
     sta $0100, x
     dex
     bpl -
-    jmp tramp_exit
+    jmp exit_to_program
+
+; Back to the program. Putting its RAM bank back switches this code out, so the code that does that and
+; returns through the frame (as the old fixed handler did) is written just under the frame, EXIT_GAP
+; below it so an NMI arriving while it runs can't push over it, and run from there. SP must be frame_sp,
+; and $0100-$0117 already put back: the frame doesn't need what's under it.
+.proc exit_to_program
+    lda frame_sp
+    sec
+    sbc #EXIT_GAP + EXIT_SIZE - 1
+    sta exit_jump
+    lda #$01
+    sta exit_jump + 1
+    ldx exit_jump
+    ldy #0
+.:  lda exit_code, y
+    sta $0100, x
+    inx
+    iny
+    cpy #EXIT_SIZE
+    bne -
+    jmp (exit_jump)
+.endproc
+
+.exit_code:                     ; pla / sta RAM_BANK / ply / plx / pla / rti (to IRQ_RET)
+    .byte $68, $85, RAM_BANK, $7a, $fa, $68, $40
+.far_code:                      ; stx RAM_BANK / lda abs (patched) / ldx #bank (patched) / stx RAM_BANK / rts
+    .byte $86, RAM_BANK, $ad, $00, $00, $a2, $00, $86, RAM_BANK, $60
+.const FAR_SIZE 10
 
 ; ---------------------------------------------------------------------------------------------
 ; VRAM, through data port 0. Everything the program may have set up in VERA's port registers
@@ -1571,9 +1783,9 @@ BM.X16Header();
     cmp #$c0
     bcs +rom
     lda #$ad                    ; lda abs
-    sta far_op
+    sta FAR_OP
     jsr far_setup
-    jmp far_access
+    jmp FAR_CODE
 .rom:
     lda mem_bank
     sta ROM_BANK
@@ -1598,10 +1810,10 @@ BM.X16Header();
     cmp #$c0
     bcs +rom
     lda #$8d                    ; sta abs
-    sta far_op
+    sta FAR_OP
     jsr far_setup
     pla
-    jmp far_access
+    jmp FAR_CODE
 .rom:
     pla
     rts
@@ -1617,9 +1829,9 @@ BM.X16Header();
 
 .proc far_setup
     lda mem_addr
-    sta far_address
+    sta FAR_ADDRESS
     lda mem_addr + 1
-    sta far_address + 1
+    sta FAR_ADDRESS + 1
     ldx mem_bank
     rts
 .endproc
@@ -1989,6 +2201,21 @@ BM.X16Header();
 .orig_cbinv:
     .word 0
 .orig_nminv:
+    .word 0
+.orig_cinv:                     ; the KERNAL's IRQ handler, that ours chains on to
+    .word 0
+.stub_bank:                     ; the bank the stub is in
+    .byte 0
+; where the loader put the handler in fixed RAM (it moves with the ROM): the HELLO reply says so too
+.handler_start:
+    .word 0
+.handler_irq:
+    .word 0
+.handler_exit:                  ; the exit BRK
+    .word 0
+.handler_exit_ret:              ; the PC in the frame when stopped on it
+    .word 0
+.exit_jump:                     ; where exit_to_program put the way out
     .word 0
 .frame_sp:
     .byte 0

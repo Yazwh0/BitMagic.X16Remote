@@ -11,7 +11,15 @@ public readonly record struct BreakpointLocation(ushort Address, byte Bank)
 }
 
 /// <summary>From HELLO: the stub's version, its bank, and where it keeps $0100 onwards while stopped.</summary>
-public sealed record StubInfo(int Version, byte Bank, int MaxBreakpoints, ushort SavedStack, int StackSize);
+/// <param name="HandlerStart">Where the stub's handler is in fixed RAM: the loader puts it where the ROM leaves room.</param>
+/// <param name="ExitBrk">The BRK at the end of the handler, that a program the debugger runs returns to.</param>
+public sealed record StubInfo(int Version, byte Bank, int MaxBreakpoints, ushort SavedStack, int StackSize,
+    ushort HandlerStart = StubInfo.OldHandlerStart, ushort ExitBrk = StubInfo.OldExitBrk)
+{
+    /// <summary>Where the first stub's 40 byte handler always was, for a stub that doesn't say (version 1).</summary>
+    public const ushort OldHandlerStart = 0x0342;
+    public const ushort OldExitBrk = 0x0369;
+}
 
 /// <summary>What the debugger needs from the X16, so it can be tested without one.</summary>
 public interface IX16Target
@@ -70,7 +78,7 @@ public sealed class X16Link : IX16Target, IKernalFiles, IAsyncDisposable
             var client = await listener.AcceptTcpClientAsync(cancellationToken);
             client.NoDelay = true;
             log?.Invoke($"X16 connected from {client.Client.RemoteEndPoint}");
-            var link = new X16Link(client.GetStream(), client);
+            var link = new X16Link(client.GetStream(), client) { Remote = (client.Client.RemoteEndPoint as IPEndPoint)?.Address };
             if (log != null)
                 link.Log += log;
             return link;
@@ -81,7 +89,75 @@ public sealed class X16Link : IX16Target, IKernalFiles, IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Connects through the VS Code extension, which waits for the X16 while VS Code is open (so it can dial in
+    /// before a session starts) and passes its connection through to a local port. The extension sends one line
+    /// first, "X16RELAY address", with the X16's address, then the X16's bytes, from when it connected.
+    /// </summary>
+    public static async Task<X16Link> ConnectRelayAsync(int port, CancellationToken cancellationToken = default)
+    {
+        var client = new TcpClient { NoDelay = true };
+        try
+        {
+            await client.ConnectAsync(IPAddress.Loopback, port, cancellationToken);
+            var stream = client.GetStream();
+            var header = await ReadHeaderAsync(stream, cancellationToken);
+            const string prefix = "X16RELAY ";
+            if (!header.StartsWith(prefix, StringComparison.Ordinal))
+                throw new InvalidDataException($"The extension's relay didn't start with {prefix.Trim()}: '{header}'.");
+            IPAddress.TryParse(header[prefix.Length..].Trim(), out var remote);
+            return new X16Link(stream, client) { Remote = remote };
+        }
+        catch
+        {
+            client.Dispose();
+            throw;
+        }
+    }
+
+    // the relay's header line, a byte at a time so nothing after it is read
+    private static async Task<string> ReadHeaderAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        var line = new List<byte>();
+        var one = new byte[1];
+        while (line.Count < 128)
+        {
+            if (await stream.ReadAsync(one, cancellationToken) == 0)
+                throw new IOException("The extension's relay closed before the X16 connected.");
+            if (one[0] == '\n')
+                return System.Text.Encoding.ASCII.GetString(line.ToArray());
+            line.Add(one[0]);
+        }
+        throw new InvalidDataException("The extension's relay header is too long.");
+    }
+
     public bool Connected => !_reader.IsCompleted;
+
+    /// <summary>The X16's network address (its WiFi card's), when it dialled in over TCP.</summary>
+    public IPAddress? Remote { get; init; }
+
+    /// <summary>
+    /// Which X16 this is, for telling machines apart: its name as the network knows it (a reverse DNS lookup of its
+    /// address, eg what the router calls the WiFi card) and its address, or just the address if there's no name.
+    /// </summary>
+    public async Task<string> DescribeRemoteAsync(TimeSpan? timeout = null)
+    {
+        if (Remote == null)
+            return "the X16";
+        var address = Remote.IsIPv4MappedToIPv6 ? Remote.MapToIPv4() : Remote;
+        try
+        {
+            var entry = await Dns.GetHostEntryAsync(address).WaitAsync(timeout ?? TimeSpan.FromSeconds(2));
+            var name = entry.HostName;
+            if (!string.IsNullOrWhiteSpace(name) && name != address.ToString())
+                return $"{name} ({address})";
+        }
+        catch (Exception)
+        {
+            // no name, or the lookup was slow: the address will do
+        }
+        return address.ToString();
+    }
 
     private async Task ReadLoop()
     {
@@ -169,7 +245,10 @@ public sealed class X16Link : IX16Target, IKernalFiles, IAsyncDisposable
         var p = reply.Payload;
         if (p.Length < 6)
             throw new InvalidDataException($"HELLO is {p.Length} bytes, expected 6: an older stub?");
-        return new StubInfo(p[0], p[1], p[2], (ushort)(p[3] | (p[4] << 8)), p[5]);
+        // version 2 on also says where its handler is (version 1's was always at $0342-$0369)
+        return p.Length >= 10
+            ? new StubInfo(p[0], p[1], p[2], (ushort)(p[3] | (p[4] << 8)), p[5], (ushort)(p[6] | (p[7] << 8)), (ushort)(p[8] | (p[9] << 8)))
+            : new StubInfo(p[0], p[1], p[2], (ushort)(p[3] | (p[4] << 8)), p[5]);
     }
 
     public async Task<StopInfo> GetStateAsync(CancellationToken cancellationToken = default)

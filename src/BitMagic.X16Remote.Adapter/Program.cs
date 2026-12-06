@@ -13,13 +13,14 @@ if (args.Length > 0 && args[0] is "deploy" or "hostfile")
     if (args.Length < fixedArgs)
     {
         Console.Error.WriteLine(deploy
-            ? "deploy <stub folder> <destination> [--bank 63] [--host name or address] [--port 6464]"
+            ? "deploy <stub folder> <destination> [--bank 63] [--host name or address] [--port 6464] [--handler $07E9]"
             : "hostfile <destination> [--host name or address] [--port 6464]");
         return 2;
     }
     byte bank = 63;
     string? host = null;
     var port = 6464;
+    ushort? handler = null;
     for (var i = fixedArgs; i + 1 < args.Length; i += 2)
     {
         switch (args[i])
@@ -27,6 +28,10 @@ if (args.Length > 0 && args[0] is "deploy" or "hostfile")
             case "--bank": bank = byte.Parse(args[i + 1]); break;
             case "--host": host = args[i + 1]; break;
             case "--port": port = int.Parse(args[i + 1]); break;
+            case "--handler":
+                try { handler = Deploy.ParseHandler(args[i + 1]); }
+                catch (ArgumentException e) { Console.Error.WriteLine(e.Message); return 2; }
+                break;
             default: Console.Error.WriteLine($"Unknown option '{args[i]}'"); return 2;
         }
     }
@@ -41,7 +46,7 @@ if (args.Length > 0 && args[0] is "deploy" or "hostfile")
         }
         var destination = args[fixedArgs - 1];
         if (deploy)
-            Deploy.Write(args[1], destination, bank, host, port, fallback);
+            Deploy.Write(args[1], destination, bank, host, port, fallback, handler);
         else
         {
             Directory.CreateDirectory(destination);

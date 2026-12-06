@@ -10,9 +10,8 @@ dotnet tool install -g BitMagic.X16Remote.Tool
 
 It needs the .NET 10 runtime, and an X16 with the WiFi card (ZiModem firmware) on the same network.
 
-> **Preview.** So far it's been tested against the BitMagic emulator's WiFi card, but not yet on a real
-> X16. If something doesn't work on yours, please
-> [open an issue](https://github.com/Yazwh0/BitMagic.X16Remote/issues).
+If something doesn't work on your X16, please
+[open an issue](https://github.com/Yazwh0/BitMagic.X16Remote/issues).
 
 ## Put the debugger on the SD card
 
