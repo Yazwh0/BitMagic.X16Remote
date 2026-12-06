@@ -46,7 +46,7 @@ import BM="bm.bmasm";
 .const MACPTR $ff44              ; block read: A = count, X/Y = where, C clear; C set if unsupported
 .const MCIOUT $feb1              ; block write, the same
 
-.const PROTOCOL_VERSION 2         ; 2: HELLO says where the handler is (it moves with the ROM)
+.const PROTOCOL_VERSION 1
 .const SYNC $a5
 .const MAX_BREAKPOINTS 64
 .const STUB_STACK_SIZE 24

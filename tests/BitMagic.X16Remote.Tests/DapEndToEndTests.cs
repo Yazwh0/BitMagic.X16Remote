@@ -168,6 +168,10 @@ public class DapEndToEndTests
         var frames = host.SendRequestSync(new StackTraceRequest(1)).StackFrames;
         Assert.AreEqual(23, frames[0].Line, session.Log());
 
+        // the stub in the emulator is built from this repo, so the adapter mustn't think it's another version
+        // (PROTOCOL_VERSION in debug.bmasm and the adapter's StubVersion change together)
+        Assert.DoesNotContain("DEBUG.PRG on the X16's SD card is from", session.Important());
+
         Variable[] Locals(int frameId)
         {
             var scopes = host.SendRequestSync(new ScopesRequest(frameId)).Scopes;

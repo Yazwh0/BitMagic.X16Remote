@@ -16,7 +16,7 @@ public readonly record struct BreakpointLocation(ushort Address, byte Bank)
 public sealed record StubInfo(int Version, byte Bank, int MaxBreakpoints, ushort SavedStack, int StackSize,
     ushort HandlerStart = StubInfo.OldHandlerStart, ushort ExitBrk = StubInfo.OldExitBrk)
 {
-    /// <summary>Where the first stub's 40 byte handler always was, for a stub that doesn't say (version 1).</summary>
+    /// <summary>Where the first stub's 40 byte handler always was, for a stub whose HELLO doesn't say.</summary>
     public const ushort OldHandlerStart = 0x0342;
     public const ushort OldExitBrk = 0x0369;
 }
@@ -245,7 +245,7 @@ public sealed class X16Link : IX16Target, IKernalFiles, IAsyncDisposable
         var p = reply.Payload;
         if (p.Length < 6)
             throw new InvalidDataException($"HELLO is {p.Length} bytes, expected 6: an older stub?");
-        // version 2 on also says where its handler is (version 1's was always at $0342-$0369)
+        // a newer stub's HELLO also says where its handler is (the first one's was always at $0342-$0369)
         return p.Length >= 10
             ? new StubInfo(p[0], p[1], p[2], (ushort)(p[3] | (p[4] << 8)), p[5], (ushort)(p[6] | (p[7] << 8)), (ushort)(p[8] | (p[9] << 8)))
             : new StubInfo(p[0], p[1], p[2], (ushort)(p[3] | (p[4] << 8)), p[5]);

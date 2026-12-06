@@ -184,8 +184,10 @@ internal sealed partial class RemoteAdapter : DebugAdapterBase
             // which X16, for telling machines apart: its name on the network, or its address
             _x16Name = await _link.DescribeRemoteAsync();
             Log($"X16 connected: {_x16Name}, stub v{hello.Version} in bank {hello.Bank}.\n");
-            if (hello.Version != StubVersion)
-                Tell($"DEBUG.PRG on the X16's SD card is from a different version (v{hello.Version}, this needs v{StubVersion}). Write it again with \"X16 Remote: Write the Debugger to an SD Card\".");
+            if (hello.Version < StubVersion)
+                Tell($"DEBUG.PRG on the X16's SD card is from an older version of the extension (stub v{hello.Version}, this one's is v{StubVersion}). It still works, but write it again with \"X16 Remote: Write the Debugger to an SD Card\" to get the newer one.");
+            else if (hello.Version > StubVersion)
+                Tell($"DEBUG.PRG on the X16's SD card is from a newer version of the extension (stub v{hello.Version}, this one's is v{StubVersion}). Update the extension, or write the debugger to the card again with this one.");
             EndProgress();
 
             await _configured.WaitAsync(_closing.Token);
@@ -252,8 +254,11 @@ internal sealed partial class RemoteAdapter : DebugAdapterBase
         }
     }
 
-    /// <summary>The stub version this adapter talks to (PROTOCOL_VERSION in debug.bmasm).</summary>
-    private const int StubVersion = 1;
+    /// <summary>
+    /// The stub version this adapter is built with: PROTOCOL_VERSION in debug.bmasm, and they have to change
+    /// together. A stub whose HELLO doesn't say where its handler is (the first one, at $0342) still works.
+    /// </summary>
+    internal const int StubVersion = 1;
 
     /// <summary>A problem the person has to do something about, said in a way that tells them what.</summary>
     private sealed class UserActionException(string message) : Exception(message);
