@@ -66,11 +66,12 @@ jobs:
           dotnet pack src/BitMagic.X16Remote.Build -c Release -p:Version=${{ steps.version.outputs.version }}
           dotnet pack src/X16Remote -c Release -p:Version=${{ steps.version.outputs.version }}
 
-      # the tool must carry the stub, or `x16remote deploy <card>` has nothing to write
+      # the tool must carry the stub, or `x16remote deploy <card>` has nothing to write. Not grep -q: it stops
+      # at the match, and unzip then fails writing the rest
       - name: Check the tool has the stub
         shell: bash
         run: |
-          unzip -l "artifacts/packages/BitMagic.X16Remote.Tool.${{ steps.version.outputs.version }}.nupkg" | grep -q "stub/DEBUG.PRG"
+          unzip -l "artifacts/packages/BitMagic.X16Remote.Tool.${{ steps.version.outputs.version }}.nupkg" | grep "stub/DEBUG.PRG"
 
       - name: Debug adapter
         run: dotnet build src/BitMagic.X16Remote.Adapter -c Release -p:Version=${{ steps.version.outputs.version }}
