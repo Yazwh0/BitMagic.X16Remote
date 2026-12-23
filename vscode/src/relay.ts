@@ -2,14 +2,16 @@ import * as vscode from 'vscode';
 import * as net from 'net';
 import * as dns from 'dns';
 
-// Waiting for the X16 while VS Code is open, so it can dial in before a debug session starts (the debug adapter
-// only runs during a session). The X16's connection is held, with anything it sends kept, and a session's adapter
+// Waiting for the X16 in the background, so it can dial in before a debug session starts (the debug adapter only
+// runs during a session). There's one X16 and one port between every window, so only a window that uses the X16
+// waits for it: see extension.ts. The X16's connection is held, with anything it sends kept, and a session's adapter
 // is given a local port to connect to instead: it's sent "X16RELAY <the X16's address>\n", then everything from
 // the X16, and the two are joined. When the session ends the X16's connection is dropped too, so it dials straight
 // back in and is held again for the next one.
 
 export class X16Relay implements vscode.Disposable {
     private server: net.Server | undefined;
+    private starting: Promise<boolean> | undefined;
     private x16: net.Socket | undefined;
     private kept: Buffer[] = [];
     private keep = (data: Buffer) => { this.kept.push(data); };
@@ -27,29 +29,50 @@ export class X16Relay implements vscode.Disposable {
         this.status.command = 'x16remote.openSdCard';
     }
 
-    start(port: number) {
+    /** Waits for the X16 on this port, if it isn't already. False if it can't, as something else has the port. */
+    start(port: number): Promise<boolean> {
+        if (this.starting && this.port === port)
+            return this.starting;
         this.stop();
         this.port = port;
         const server = net.createServer(socket => this.accept(socket));
-        server.on('error', e => {
-            this.listening = false;
-            this.server = undefined;
-            this.show('$(debug-disconnect) X16', `Not waiting for the X16 here: port ${port} is in use (${e.message}), eg by another VS Code window or the x16remote tool. Debug sessions wait for it themselves.`);
-        });
-        server.listen(port, () => {
-            this.listening = true;
-            this.showState();
-        });
         this.server = server;
+        return this.starting = new Promise(resolve => {
+            server.on('error', e => {
+                resolve(false);
+                if (this.server !== server)
+                    return;
+                this.stop();        // the next start tries again
+                this.show('$(debug-disconnect) X16', `Not waiting for the X16 here: port ${port} is in use (${e.message}), eg by another VS Code window or the x16remote tool. In another window, run "X16 Remote: Disconnect from the X16".`);
+            });
+            server.on('close', () => resolve(false));
+            server.listen(port, () => {
+                if (this.server !== server)
+                    return;
+                this.listening = true;
+                this.setContext();
+                this.showState();
+                resolve(true);
+            });
+        });
     }
 
     stop() {
         this.listening = false;
+        this.starting = undefined;
         this.server?.close();
         this.server = undefined;
         this.x16?.destroy();
         this.x16 = undefined;
+        this.kept = [];
+        this.inSession = false;
+        this.setContext();
         this.status.hide();
+    }
+
+    // for the commands' "when"s
+    private setContext() {
+        vscode.commands.executeCommand('setContext', 'x16remote.listening', this.listening);
     }
 
     dispose() {
@@ -146,8 +169,13 @@ export class X16Relay implements vscode.Disposable {
     }
 
     private show(text: string, tooltip: string) {
+        const markdown = new vscode.MarkdownString(tooltip);
+        if (this.listening) {
+            markdown.isTrusted = { enabledCommands: ['x16remote.disconnect'] };
+            markdown.appendMarkdown('\n\n[Disconnect](command:x16remote.disconnect), so another window or program can use the X16.');
+        }
         this.status.text = text;
-        this.status.tooltip = tooltip;
+        this.status.tooltip = markdown;
         this.status.show();
     }
 }

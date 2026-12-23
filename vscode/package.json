@@ -101,6 +101,12 @@
                 "icon": "$(trash)"
             },
             {
+                "command": "x16remote.disconnect",
+                "title": "Disconnect from the X16",
+                "category": "X16 Remote",
+                "enablement": "x16remote.listening"
+            },
+            {
                 "command": "x16remote.unload",
                 "title": "Unload the Debugger from the X16",
                 "category": "X16 Remote",
@@ -125,7 +131,7 @@
                 "x16remote.listen": {
                     "type": "boolean",
                     "default": true,
-                    "markdownDescription": "Wait for the X16 whenever VS Code is open on a BitMagic workspace, so it can connect before you start debugging (F5 then uses it straight away). The status bar shows when it's connected. If the port is in use (eg by another VS Code window), debug sessions wait for it themselves instead."
+                    "markdownDescription": "Wait for the X16 in the background, so it can connect before you start debugging (F5 then uses it straight away). It starts when you open a workspace with an `x16remote` launch configuration, or else when you first debug on the X16 or open its SD card in that window. The status bar shows when it's connected. Nothing else can use the X16 meanwhile: run **X16 Remote: Disconnect from the X16** to let it go. When this is off, only debug sessions wait for it."
                 },
                 "x16remote.handlerAddress": {
                     "type": "string",

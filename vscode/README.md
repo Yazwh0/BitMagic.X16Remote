@@ -84,6 +84,13 @@ stop debugging, the X16 holds the program where it was and waits for the next se
 `stopOnEntry` stops at the first instruction; `port` changes the port (the default is 6464, set
 with `x16remote.port`, and must match what was written to the SD card).
 
+VS Code waits for the X16 in the background too, so it can connect before you press F5. It does this
+from when you open a workspace with a launch configuration like the one above, or else from the first
+time you debug on the X16 or open its SD card in that window. The status bar shows when it's connected.
+
+Only one window or program can have the X16 at a time. To let it go, run **X16 Remote: Disconnect
+from the X16** (also in the status bar item's tooltip).
+
 ## The SD card
 
 Open the **X16 SD Card** view in the Explorer and click **Connect to the X16** (or run **X16
@@ -104,6 +111,7 @@ On the X16 itself, pressing the NMI button while it's waiting for VS Code does t
 ## Settings
 
 - `x16remote.port`: the port the X16 dials in on (6464).
+- `x16remote.listen`: wait for the X16 in the background, in windows that use it (on).
 - `x16remote.bank`: the RAM bank the debugger's stub uses on the X16 (63). Your program mustn't use it.
 - `x16remote.ioAccess`: parts of the I/O area the debugger may read and write, eg `["$9F60-$9F6F"]`.
   None by default, as reading a register can change it. A launch configuration's `ioAccess` wins.
