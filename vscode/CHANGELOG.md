@@ -1,5 +1,13 @@
 # Changes
 
+## Unreleased
+
+- VS Code only waits for the X16 in windows that use it: from when it's opened if the workspace has an `x16remote`
+  launch configuration, or else once you debug on the X16 or open its SD card. It used to in any workspace with a
+  `.bmasm` file, so nothing else could use the X16.
+- **X16 Remote: Disconnect from the X16** lets the X16 go, for another window or program to use. It's in the status
+  bar item's tooltip too.
+
 ## 0.1.2
 
 No longer a preview: it's now been used on a real X16.

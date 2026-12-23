@@ -48,7 +48,7 @@ class AdapterFactory implements vscode.DebugAdapterDescriptorFactory {
 }
 
 class ConfigurationProvider implements vscode.DebugConfigurationProvider {
-    constructor(private readonly relay: X16Relay) { }
+    constructor(private readonly relay: X16Relay, private readonly wait: () => Promise<boolean>) { }
 
     async resolveDebugConfiguration(folder: vscode.WorkspaceFolder | undefined, config: vscode.DebugConfiguration): Promise<vscode.DebugConfiguration | undefined> {
         // F5 with no launch.json: debug the folder's project.json, or the open .bmasm file
@@ -70,8 +70,14 @@ class ConfigurationProvider implements vscode.DebugConfigurationProvider {
         config.port ??= setting('port', 6464);
         config.ioAccess ??= setting<string[]>('ioAccess', []);
         // waiting for the X16 in the background: the session gets its connection through a local port
-        if (this.relay.listening && config.relay === undefined)
-            config.relay = await this.relay.portForSession();
+        if (config.relay === undefined && config.port === setting('port', 6464)) {
+            if (await this.wait())
+                config.relay = await this.relay.portForSession();
+            else if (setting('listen', true)) {
+                // the session waits for the X16 itself, but won't get it while something else has it
+                vscode.window.showWarningMessage(`X16 Remote: another VS Code window or the x16remote tool is already using port ${config.port}. If it has the X16, run "X16 Remote: Disconnect from the X16" in that window, or quit the tool.`);
+            }
+        }
         return config;
     }
 }
@@ -174,19 +180,55 @@ async function deploy(context: vscode.ExtensionContext) {
     });
 }
 
+/** Whether this workspace debugs on the X16: it has a launch configuration that does. */
+function hasLaunchConfiguration(): boolean {
+    const scopes = [undefined, ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri)];
+    return scopes.some(scope => {
+        const found = vscode.workspace.getConfiguration('launch', scope).inspect<vscode.DebugConfiguration[]>('configurations');
+        return [found?.workspaceValue, found?.workspaceFolderValue]
+            .some(list => Array.isArray(list) && list.some(c => c?.type === 'x16remote'));
+    });
+}
+
 export function activate(context: vscode.ExtensionContext) {
-    // waits for the X16 while VS Code is open, so it can connect before a session starts
+    // Waits for the X16 in the background, so it can connect before a session starts. Only in a window that uses it,
+    // as no other window or program can have the X16 meanwhile: from when it's opened if the workspace has a launch
+    // configuration for the X16, else from the first session, until it's disconnected.
     const relay = new X16Relay();
-    const listen = () => setting('listen', true) ? relay.start(setting('port', 6464)) : relay.stop();
+    let using = hasLaunchConfiguration();
+    let disconnected = false;       // by the user, so only a new session starts it again
+    const listen = async () => {
+        if (using && setting('listen', true))
+            return relay.start(setting('port', 6464));
+        relay.stop();
+        return false;
+    };
+    const wait = () => {
+        using = true;
+        disconnected = false;
+        return listen();
+    };
     listen();
     context.subscriptions.push(relay, vscode.workspace.onDidChangeConfiguration(e => {
-        if (e.affectsConfiguration('x16remote.listen') || e.affectsConfiguration('x16remote.port'))
-            listen();
+        if (e.affectsConfiguration('launch') && !using && !disconnected)
+            using = hasLaunchConfiguration();
+        else if (!e.affectsConfiguration('x16remote.listen') && !e.affectsConfiguration('x16remote.port'))
+            return;
+        listen();
     }));
+    context.subscriptions.push(
+        vscode.commands.registerCommand('x16remote.disconnect', async () => {
+            if (vscode.debug.activeDebugSession?.type === 'x16remote')
+                await vscode.debug.stopDebugging(vscode.debug.activeDebugSession);
+            using = false;
+            disconnected = true;
+            relay.stop();
+        }),
+    );
 
     context.subscriptions.push(
         vscode.debug.registerDebugAdapterDescriptorFactory('x16remote', new AdapterFactory(context)),
-        vscode.debug.registerDebugConfigurationProvider('x16remote', new ConfigurationProvider(relay)),
+        vscode.debug.registerDebugConfigurationProvider('x16remote', new ConfigurationProvider(relay, wait)),
         vscode.commands.registerCommand('x16remote.deploy', () => deploy(context)),
         vscode.commands.registerCommand('x16remote.setHost', () => setHost(context)),
     );

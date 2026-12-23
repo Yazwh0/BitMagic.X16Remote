@@ -174,7 +174,7 @@ internal sealed partial class RemoteAdapter : DebugAdapterBase
             }
             catch (SocketException e) when (e.SocketErrorCode == SocketError.AddressAlreadyInUse)
             {
-                throw new UserActionException($"Port {_port} is already in use, probably by another X16 Remote debug session or the X16Remote console. Stop that, then press F5 again.");
+                throw new UserActionException($"Port {_port} is already in use, probably by another VS Code window or the x16remote tool. Run \"X16 Remote: Disconnect from the X16\" in that window, or stop the tool, then press F5 again.");
             }
             waiting.Cancel();
             UpdateProgress("The X16 has dialled in. Connecting...");
