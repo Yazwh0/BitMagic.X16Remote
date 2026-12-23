@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.1.3
 
 - VS Code only waits for the X16 in windows that use it: from when it's opened if the workspace has an `x16remote`
   launch configuration, or else once you debug on the X16 or open its SD card. It used to in any workspace with a
