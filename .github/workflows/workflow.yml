@@ -68,9 +68,13 @@ jobs:
 
       # the tool must carry the stub, or `x16remote deploy <card>` has nothing to write
       - name: Check the tool has the stub
-        shell: bash
         run: |
-          unzip -l "artifacts/packages/BitMagic.X16Remote.Tool.${{ steps.version.outputs.version }}.nupkg" | grep -q "stub/DEBUG.PRG"
+          $package = Resolve-Path "artifacts/packages/BitMagic.X16Remote.Tool.${{ steps.version.outputs.version }}.nupkg"
+          $zip = [IO.Compression.ZipFile]::OpenRead($package)
+          $stub = $zip.Entries.FullName -like "*/stub/DEBUG.PRG"
+          $zip.Dispose()
+          if (-not $stub) { throw "DEBUG.PRG isn't in the tool's package." }
+          $stub
 
       - name: Debug adapter
         run: dotnet build src/BitMagic.X16Remote.Adapter -c Release -p:Version=${{ steps.version.outputs.version }}
