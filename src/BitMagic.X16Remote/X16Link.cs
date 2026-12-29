@@ -12,9 +12,10 @@ public readonly record struct BreakpointLocation(ushort Address, byte Bank)
 
 /// <summary>From HELLO: the stub's version, its bank, and where it keeps $0100 onwards while stopped.</summary>
 /// <param name="HandlerStart">Where the stub's handler is in fixed RAM: the loader puts it where the ROM leaves room.</param>
+/// <param name="Is65816">The X16 has a 65816. False too for a stub from before it said.</param>
 /// <param name="ExitBrk">The BRK at the end of the handler, that a program the debugger runs returns to.</param>
 public sealed record StubInfo(int Version, byte Bank, int MaxBreakpoints, ushort SavedStack, int StackSize,
-    ushort HandlerStart = StubInfo.OldHandlerStart, ushort ExitBrk = StubInfo.OldExitBrk)
+    ushort HandlerStart = StubInfo.OldHandlerStart, ushort ExitBrk = StubInfo.OldExitBrk, bool Is65816 = false)
 {
     /// <summary>Where the first stub's 40 byte handler always was, for a stub whose HELLO doesn't say.</summary>
     public const ushort OldHandlerStart = 0x0342;
@@ -247,7 +248,8 @@ public sealed class X16Link : IX16Target, IKernalFiles, IAsyncDisposable
             throw new InvalidDataException($"HELLO is {p.Length} bytes, expected 6: an older stub?");
         // a newer stub's HELLO also says where its handler is (the first one's was always at $0342-$0369)
         return p.Length >= 10
-            ? new StubInfo(p[0], p[1], p[2], (ushort)(p[3] | (p[4] << 8)), p[5], (ushort)(p[6] | (p[7] << 8)), (ushort)(p[8] | (p[9] << 8)))
+            ? new StubInfo(p[0], p[1], p[2], (ushort)(p[3] | (p[4] << 8)), p[5], (ushort)(p[6] | (p[7] << 8)), (ushort)(p[8] | (p[9] << 8)),
+                Is65816: p.Length > 10 && p[10] == 1)
             : new StubInfo(p[0], p[1], p[2], (ushort)(p[3] | (p[4] << 8)), p[5]);
     }
 

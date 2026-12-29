@@ -137,7 +137,8 @@ up), `THE WIFI CARD ISN'T ANSWERING` (no `OK` to `AT`) or `NO ANSWER FROM THE PC
 `modem_wait` counts down whether or not bytes arrive, as with no card the LSR can read as "byte
 waiting" for ever.
 
-The loader checks the KERNAL's 65C02 IRQ return path (`$03C3`: `pla; sta $01; pla; rti`), loads
+The loader checks the KERNAL's IRQ return path (`$03C3`: `pla; sta $01; pla; rti`, or on a 65816 with R47 or
+later `$039A`, see "65816"), loads
 the two files, patches the bank into the handler, brings up the modem, hooks `cinv`/`cbinv`/
 `nminv`, then executes `BRK` to stop in the debugger.
 
@@ -191,6 +192,34 @@ jumps to `tramp_exit`.
 A BRK stop: PC in the frame is the BRK + 2. If the BRK was one the host installed, the host moves
 PC back; `exit_brk` means the program returned; anything else is reported as "BRK at $xxxx".
 
+## 65816
+
+R46 and older leave the 65C02's frame on a 65816 too. From R47 it's one of these (the same in R47, R48 and R49):
+
+- **Emulation mode**, 16 bytes at `$0101 + frame_sp`: RAM bank, Y, X, A', P', `__irq_native_ret` (`$039A`, 2), ROM bank,
+  DB, D (2), A, B, P, PC (2).
+- **Native mode**: RAM bank, Y, X, A', P', `__interrupt_65c816_native_ret` (2), then the SP (2) that the KERNAL's native
+  frame is above. That's Y (2), X (2), A' (2), P', `$039A` (2), PBR, ROM bank, DB, D (2), A, B, P, PC (2), PBR.
+
+The way out only uses the top of the frame, up to the return address, so it's the same for all three. An NMI doesn't get
+the KERNAL's IRQ frame, so the stub makes one: from native mode the KERNAL (R48 on) has saved everything and the PC in
+the NMI's own frame is `__interrupt_65c816_native_ret`, which is found by its code as it isn't at a fixed address.
+
+- P has no B flag in native mode. An interrupt has a UART byte waiting; if one turns up with a BRK, B on the way in is
+  1 (from the KERNAL's test for a page 1 stack) for a BRK, and the top half of `cinv` for an interrupt.
+- A program that gets back to the exit BRK in native mode has its frame made into an emulation mode one by the stub.
+- 65816 instructions are `.byte` in the stub, so it still builds with any BitMagic.
+
+Doesn't work, and can't from here:
+- Native mode on R46 or older: the KERNAL crashes on any interrupt.
+- NMI from native mode on R47: that KERNAL doesn't save the registers.
+- Carrying on from an NMI in the first instructions of another interrupt. The CPU fetching the vector sets the ROM bank
+  latch to 0, but `$01` still reads as the program's bank until the KERNAL has saved it, and there's no way back to that.
+  The emulator's NMI button tends to land there when VSYNC is on: use a program with `sei` to test it.
+
+`x16/sample816` with `tests/scripts/run-native.txt` checks native mode. It needs a BitMagic with the 65816 to build, and
+the stub project with `"cpu": "WDC65c816"`.
+
 ## Protocol
 
 Packets: `$A5, length, command, payload, checksum` (8 bit sum of command and payload). One
@@ -212,8 +241,10 @@ request at a time while stopped; `STOPPED` is the only thing sent unprompted.
 | `FILE_WRITE` $0D | logical file, data (up to 200) | `FILE` |
 | `FILE_CLOSE` $0E | logical file | `FILE` |
 
-`STOPPED` $90: entry kind (0 IRQ/BRK, 1 NMI), frame SP, lost count, the 12 frame bytes, lost
-breakpoint indexes. A bad checksum gets `NAK` $EE and the host resends.
+`STOPPED` $90: kind, frame SP, lost count, the registers, lost breakpoint indexes. Kind is 1 for an NMI, plus 2 with the
+65816's frame, or 4 from native mode, or 12 for a BRK there. The registers are the frame (12 or 16 bytes), or from native
+mode the RAM bank, the native frame's address (2) and the frame (20). `HELLO` ends with the handler's start and exit (2
+each) and the CPU (0 65C02, 1 65816). A bad checksum gets `NAK` $EE and the host resends.
 
 The bank byte is the RAM bank for `$A000-$BFFF` and the ROM bank for `$C000+`.
 

@@ -106,6 +106,9 @@ public sealed class RemoteDebugger
 
     public StopInfo State { get; private set; }
 
+    /// <summary>The instructions of the X16's CPU.</summary>
+    public Decoder Decoder => _stub?.Is65816 == true ? Decoder.C816 : Decoder.C02;
+
     /// <summary>The top of the stub's own stack, $0100-$0117, which it saves and puts back.</summary>
     public const int StubStackSize = 24;
 
@@ -179,27 +182,49 @@ public sealed class RemoteDebugger
     public async Task SetRegisterAsync(string register, ushort value, CancellationToken cancellationToken = default)
     {
         var frame = (byte[])State.Frame.Clone();
-        switch (register.ToUpperInvariant())
+        var layout = State.Layout;
+        var name = register.ToUpperInvariant();
+        if (name is "B" or "D" or "DB" && !State.Has816Registers)
+            throw new ArgumentException($"There's no {name} here: it needs a 65816 with ROM R47 or later.");
+
+        void Set(int offset, bool word)
         {
-            case "A": frame[Frame.A] = (byte)value; break;
-            case "X": frame[Frame.X] = (byte)value; break;
-            case "Y": frame[Frame.Y] = (byte)value; break;
-            case "P": frame[Frame.P] = (byte)value; break;
-            case "PC":
-                frame[Frame.PcLow] = (byte)value;
-                frame[Frame.PcHigh] = (byte)(value >> 8);
-                break;
-            case "RAMBANK": frame[Frame.RamBank] = (byte)value; break;
-            case "ROMBANK": frame[Frame.RomBank] = (byte)value; break;
-            default: throw new ArgumentException($"Unknown register '{register}'. A, X, Y, P, PC, RAMBANK or ROMBANK.");
+            frame[offset] = (byte)value;
+            if (word)
+                frame[offset + 1] = (byte)(value >> 8);
         }
+
+        switch (name)
+        {
+            case "A": Set(layout.A, State.Widths.WideA); break;
+            case "B": Set(layout.B, false); break;
+            case "X": Set(layout.X, State.Widths.WideX); break;
+            case "Y": Set(layout.Y, State.Widths.WideX); break;
+            case "D": Set(layout.D, true); break;
+            case "DB": Set(layout.DataBank, false); break;
+            case "P": Set(layout.P, false); break;
+            case "PC": Set(layout.Pc, true); break;
+            case "RAMBANK": Set(FrameLayout.RamBank, false); break;
+            case "ROMBANK": Set(layout.RomBank, false); break;
+            default: throw new ArgumentException($"Unknown register '{register}'. A, X, Y, P, PC, RAMBANK or ROMBANK, and B, D or DB on a 65816.");
+        }
+        // 8 bit index registers have no top half on a 65816
+        if (layout.Native && (frame[layout.P] & 0x10) != 0)
+            frame[layout.X + 1] = frame[layout.Y + 1] = 0;
         await WriteFrameAsync(frame, cancellationToken);
     }
 
     private async Task WriteFrameAsync(byte[] frame, CancellationToken cancellationToken)
     {
-        await WriteMappedAsync(0, (ushort)Frame.Address(State.FrameSp, 0), frame, cancellationToken);
-        State = new StopInfo { Reason = State.Reason, FrameSp = State.FrameSp, Frame = frame, LostBreakpoints = State.LostBreakpoints };
+        var at = (ushort)FrameLayout.Address(State.FrameSp, 0);
+        if (State.Native)
+        {
+            await WriteMappedAsync(0, at, frame.AsMemory(0, 1), cancellationToken);
+            await WriteMappedAsync(0, State.NativeAt, frame.AsMemory(1), cancellationToken);
+        }
+        else
+            await WriteMappedAsync(0, at, frame, cancellationToken);
+        State = State with { Frame = frame };
     }
 
     /// <summary>
@@ -209,7 +234,7 @@ public sealed class RemoteDebugger
     public bool AtExit => State.Reason == StopReason.Brk && State.Pc == ExitBrk + 2;
 
     // the frame on the exit BRK from before the program started, see StartAsync
-    private (byte FrameSp, byte[] Frame)? _idle;
+    private StopInfo? _idle;
 
     /// <summary>Whether a program started here is part way through and can be ended with <see cref="EndProgramAsync"/>.</summary>
     public bool CanEndProgram => !AtExit && _idle != null;
@@ -228,14 +253,19 @@ public sealed class RemoteDebugger
             throw new InvalidOperationException("The program wasn't started by this debugger, so there's nothing to go back to. Reset the X16 and run DEBUG.PRG again.");
 
         var frame = (byte[])idle.Frame.Clone();
-        frame[Frame.PcLow] = (byte)ExitBrk;
-        frame[Frame.PcHigh] = (byte)(ExitBrk >> 8);
-        frame[Frame.P] = (byte)(frame[Frame.P] & ~0x08); // no decimal
-        await WriteMappedAsync(0, (ushort)Frame.Address(idle.FrameSp, 0), frame, cancellationToken);
-        State = new StopInfo { Reason = State.Reason, FrameSp = idle.FrameSp, Frame = frame, LostBreakpoints = [] };
+        SetPc(frame, idle.Layout, ExitBrk);
+        frame[idle.Layout.P] &= unchecked((byte)~0x08); // no decimal
+        await WriteMappedAsync(0, (ushort)FrameLayout.Address(idle.FrameSp, 0), frame, cancellationToken);
+        State = idle with { Reason = State.Reason, Frame = frame, LostBreakpoints = [] };
 
         // no breakpoints: the only BRK it meets is the handler's own
         return await ResumeAsync([], [], cancellationToken, idle.FrameSp);
+    }
+
+    private static void SetPc(byte[] frame, FrameLayout layout, ushort pc)
+    {
+        frame[layout.Pc] = (byte)pc;
+        frame[layout.Pc + 1] = (byte)(pc >> 8);
     }
 
     public async Task<StopEvent> ContinueAsync(CancellationToken cancellationToken = default)
@@ -270,7 +300,9 @@ public sealed class RemoteDebugger
             var stop = await ResumeAsync(targets, includeUserBreakpoints ? null : [], cancellationToken);
 
             // stepping over/out of a recursive call: the same address deeper in the stack doesn't count
-            if (stop.Kind == StopKind.Step && deeperIsRecursion && State.Sp < startSp)
+            // (unless it changed stacks: a 65816 program can have one outside page 1)
+            var sameStack = State.Sp < 0x200 == startSp < 0x200;
+            if (stop.Kind == StopKind.Step && deeperIsRecursion && sameStack && State.Sp < startSp)
                 continue;
 
             return stop;
@@ -285,31 +317,31 @@ public sealed class RemoteDebugger
         if (kind == StepKind.Out || !CanPlace(pc))
             return ([returnAddress], true);
 
-        var bytes = await ReadAsync(pc, 3, cancellationToken);
-        var op = Cpu65C02.Opcodes[bytes[0]];
+        // not past the end of what can be read: an instruction never runs into the I/O area
+        var bytes = new byte[Decoder.MaxLength];
+        var readable = Math.Min(Decoder.MaxLength, (pc < 0x9f00 ? 0x9f00 : 0xc000) - pc);
+        (await ReadAsync(pc, readable, cancellationToken)).CopyTo(bytes, 0);
+        var length = Decoder[bytes[0]].LengthWith(State.Widths);
 
         // what NextAddresses might need: the top of the stack and an indirect jump's pointer
         var known = new Dictionary<ushort, byte>();
-        var stack = await ReadMappedAsync(0, (ushort)(0x100 + (byte)(State.Sp + 1)), 4, cancellationToken);
+        var stack = await ReadMappedAsync(0, State.StackAddress(1), 4, cancellationToken);
         for (var i = 0; i < 4; i++)
-            known[(ushort)(0x100 + (byte)(State.Sp + 1 + i))] = stack[i];
-        if (op.Mnemonic == "JMP" && op.Mode != AddressMode.Absolute)
+            known[State.StackAddress(1 + i)] = stack[i];
+        if (Decoder.Pointer(bytes, State.X) is { } pointer)
         {
-            var pointer = (ushort)(bytes[1] | (bytes[2] << 8));
-            if (op.Mode == AddressMode.AbsoluteIndirectX)
-                pointer += State.X;
             var target = await ReadAsync(pointer, 2, cancellationToken);
             known[pointer] = target[0];
             known[(ushort)(pointer + 1)] = target[1];
         }
         ushort ReadWord(ushort a) => (ushort)(known.GetValueOrDefault(a) | (known.GetValueOrDefault((ushort)(a + 1)) << 8));
 
-        var next = Cpu65C02.NextAddresses(pc, bytes, State.X, State.Sp, ReadWord);
+        var next = Decoder.NextAddresses(pc, bytes, State.Widths, State.X, State.StackAddress, ReadWord);
         if (next.Stops)
-            return ([(ushort)(pc + op.Length)], false);
+            return ([(ushort)(pc + length)], false);
 
         if (next.CallTarget is { } call && (kind == StepKind.Over || !CanPlace(call)))
-            return ([(ushort)(pc + 3)], true);
+            return ([(ushort)(pc + length)], true);
 
         var placeable = next.Addresses.Where(CanPlace).ToList();
         if (placeable.Count == 0)
@@ -319,7 +351,7 @@ public sealed class RemoteDebugger
 
     private async Task<ushort> ReturnAddressAsync(CancellationToken cancellationToken)
     {
-        var bytes = await ReadMappedAsync(0, (ushort)(0x100 + (byte)(State.Sp + 1)), 2, cancellationToken);
+        var bytes = await ReadMappedAsync(0, State.StackAddress(1), 2, cancellationToken);
         return (ushort)((bytes[0] | (bytes[1] << 8)) + 1);
     }
 
@@ -424,14 +456,13 @@ public sealed class RemoteDebugger
     /// <summary>Moves the frame off the exit BRK as an RTS would, returning the new frame SP.</summary>
     private async Task<byte> PopReturnFromExitAsync(CancellationToken cancellationToken)
     {
-        var above = await ReadMappedAsync(0, (ushort)Frame.Address(State.FrameSp, Frame.Size), 2, cancellationToken);
+        var above = await ReadMappedAsync(0, (ushort)FrameLayout.Address(State.FrameSp, State.Layout.Size), 2, cancellationToken);
         var target = (ushort)((above[0] | above[1] << 8) + 1);
         var newSp = (byte)(State.FrameSp + 2);
         var frame = (byte[])State.Frame.Clone();
-        frame[Frame.PcLow] = (byte)target;
-        frame[Frame.PcHigh] = (byte)(target >> 8);
-        await WriteMappedAsync(0, (ushort)Frame.Address(newSp, 0), frame, cancellationToken);
-        State = new StopInfo { Reason = State.Reason, FrameSp = newSp, Frame = frame, LostBreakpoints = [] };
+        SetPc(frame, State.Layout, target);
+        await WriteMappedAsync(0, (ushort)FrameLayout.Address(newSp, 0), frame, cancellationToken);
+        State = State with { FrameSp = newSp, Frame = frame, LostBreakpoints = [] };
         return newSp;
     }
 
@@ -452,19 +483,21 @@ public sealed class RemoteDebugger
     {
         // how things were with nothing running, for ending the program early (EndProgramAsync)
         if (AtExit)
-            _idle = (State.FrameSp, (byte[])State.Frame.Clone());
+            _idle = State with { Frame = (byte[])State.Frame.Clone() };
+        // the stub reports a program that has returned as in emulation mode, whichever it was in
+        if (State.Native)
+            throw new InvalidOperationException("The X16 is stopped in native mode, part way through a program. End that program first.");
 
         // move the frame down two bytes and put the return address under it. The stub runs on its
         // own stack at $0100-$0117, so this doesn't touch it.
         var newSp = (byte)(State.FrameSp - 2);
         var frame = (byte[])State.Frame.Clone();
-        frame[Frame.PcLow] = (byte)entry;
-        frame[Frame.PcHigh] = (byte)(entry >> 8);
-        frame[Frame.P] = (byte)(frame[Frame.P] & ~0x18); // no decimal, no B
+        SetPc(frame, State.Layout, entry);
+        frame[State.Layout.P] &= unchecked((byte)~0x18); // no decimal, no B
         var returnAddress = (ushort)(ExitBrk - 1); // RTS adds one
         var stack = frame.Concat(new[] { (byte)(returnAddress & 0xff), (byte)(returnAddress >> 8) }).ToArray();
-        await WriteMappedAsync(0, (ushort)Frame.Address(newSp, 0), stack, cancellationToken);
-        State = new StopInfo { Reason = State.Reason, FrameSp = newSp, Frame = frame, LostBreakpoints = [] };
+        await WriteMappedAsync(0, (ushort)FrameLayout.Address(newSp, 0), stack, cancellationToken);
+        State = State with { FrameSp = newSp, Frame = frame, LostBreakpoints = [] };
 
         return await ResumeAsync([], null, cancellationToken, newSp);
     }

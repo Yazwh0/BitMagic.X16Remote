@@ -396,7 +396,7 @@ internal sealed partial class RemoteAdapter : DebugAdapterBase
         if (stop.Kind == StopKind.Exited)
         {
             _exited = true;
-            Log($"The program returned, A=${stop.State.A:X2} X=${stop.State.X:X2} Y=${stop.State.Y:X2}. The X16 is waiting: press F5 to run it again.\n");
+            Log($"The program returned, A={stop.State.AText} X={stop.State.XText} Y={stop.State.YText}. The X16 is waiting: press F5 to run it again.\n");
             Protocol.SendEvent(new ExitedEvent(stop.State.A));
             Protocol.SendEvent(new TerminatedEvent());
             return;
@@ -630,21 +630,18 @@ internal sealed partial class RemoteAdapter : DebugAdapterBase
         try
         {
             var sp = _debugger.State.Sp;
-            var count = 0xff - sp;
+            var count = (sp < 0x200 ? 0x1ff : sp + 0xff) - sp;
             if (count > 1)
             {
-                var stack = Wait(() => _debugger.ReadAsync((ushort)(0x100 + sp + 1), count));
+                var stack = Wait(() => _debugger.ReadAsync((ushort)(sp + 1), count));
                 for (var i = 0; i + 1 < stack.Length && response.StackFrames.Count < 16; i++)
                 {
                     var returnTo = (ushort)((stack[i] | (stack[i + 1] << 8)) + 1);
-                    var jsr = (ushort)(returnTo - 3);
-                    if (_build?.Map.Find(jsr) == null)
-                        continue;
-                    var opcode = Wait(() => _debugger.ReadAsync(jsr, 1))[0];
-                    if (opcode != 0x20)
+                    var (jsr, size) = CallBefore(returnTo);
+                    if (size == 0)
                         continue;
                     response.StackFrames.Add(Frame(response.StackFrames.Count, jsr));
-                    i++;
+                    i += size - 1;
                 }
             }
         }
@@ -652,6 +649,20 @@ internal sealed partial class RemoteAdapter : DebugAdapterBase
 
         response.TotalFrames = response.StackFrames.Count;
         return response;
+    }
+
+    // the call a return address belongs to, and how many bytes it pushed: none if it isn't one
+    private (ushort Address, int Size) CallBefore(ushort returnTo)
+    {
+        byte Opcode(ushort address) => _build?.Map.Find(address) == null ? (byte)0 : Wait(() => _debugger!.ReadAsync(address, 1))[0];
+
+        var jsr = (ushort)(returnTo - 3);
+        var opcode = Opcode(jsr);
+        var is816 = _debugger!.Decoder == Decoder.C816;
+        if (opcode == 0x20 || (is816 && opcode == 0xfc)) // JSR, and the 65816's JSR (abs,X)
+            return (jsr, 2);
+        var jsl = (ushort)(returnTo - 4);
+        return is816 && Opcode(jsl) == 0x22 ? (jsl, 3) : default;
     }
 
     private StackFrame Frame(int id, ushort address)
@@ -747,25 +758,42 @@ internal sealed partial class RemoteAdapter : DebugAdapterBase
     private IEnumerable<Variable> CpuVariables()
     {
         var s = _debugger!.State;
+        Variable Register(string name, ushort value, bool wide) => Value(name, wide ? "ushort" : "byte", wide ? $"0x{value:X4}" : $"0x{value:X2}");
         return
         [
-            new Variable("Flags", FlagsText(s.P), FlagsReference),
-            Value("A", "byte", $"0x{s.A:X2}"),
-            Value("X", "byte", $"0x{s.X:X2}"),
-            Value("Y", "byte", $"0x{s.Y:X2}"),
+            new Variable("Flags", FlagsText(s.P, s.Native), FlagsReference),
+            Register("A", s.A, s.Widths.WideA),
+            Register("X", s.X, s.Widths.WideX),
+            Register("Y", s.Y, s.Widths.WideX),
             Value("PC", "ushort", $"0x{s.Pc:X4}", memoryReference: $"0x{s.Pc:X4}"),
-            Value("SP", "byte", $"0x{0x100 + s.Sp:X3}", readOnly: true),
+            Value("SP", s.Native ? "ushort" : "byte", $"0x{s.Sp:X3}", readOnly: true),
             Value("Ram Bank", "byte", $"0x{s.RamBank:X2}"),
             Value("Rom Bank", "byte", $"0x{s.RomBank:X2}"),
+            .. s.Has816Registers ? new[]
+            {
+                // when A is 16 bit it already includes B
+                Value("B", "byte", $"0x{s.B:X2}"),
+                Value("D", "ushort", $"0x{s.D:X4}", memoryReference: $"0x{s.D:X4}"),
+                Value("Data Bank", "byte", $"0x{s.DataBank:X2}"),
+                Value("Mode", "string", ModeText(s), readOnly: true),
+            } : [],
         ];
     }
 
-    private static readonly (string Name, int Bit)[] Flags =
+    private static string ModeText(StopInfo s) => s.Native
+        ? $"Native, {(s.Widths.WideA ? 16 : 8)} bit A, {(s.Widths.WideX ? 16 : 8)} bit X and Y"
+        : "Emulation";
+
+    private static readonly (string Name, int Bit)[] EmulationFlags =
         [("Negative", 7), ("Overflow", 6), ("Break", 4), ("Decimal", 3), ("Interrupt", 2), ("Zero", 1), ("Carry", 0)];
+    private static readonly (string Name, int Bit)[] NativeFlags =
+        [("Negative", 7), ("Overflow", 6), ("8 bit A", 5), ("8 bit X and Y", 4), ("Decimal", 3), ("Interrupt", 2), ("Zero", 1), ("Carry", 0)];
+    private (string Name, int Bit)[] Flags => _debugger?.State.Native == true ? NativeFlags : EmulationFlags;
 
     // as BitMagic shows them, eg "[N   I C]"
-    private static string FlagsText(byte p) =>
-        $"[{F(p, 7, 'N')}{F(p, 6, 'V')} {F(p, 4, 'B')}{F(p, 3, 'D')}{F(p, 2, 'I')}{F(p, 1, 'Z')}{F(p, 0, 'C')}]";
+    private static string FlagsText(byte p, bool native) => native
+        ? $"[{F(p, 7, 'N')}{F(p, 6, 'V')}{F(p, 5, 'M')}{F(p, 4, 'X')}{F(p, 3, 'D')}{F(p, 2, 'I')}{F(p, 1, 'Z')}{F(p, 0, 'C')}]"
+        : $"[{F(p, 7, 'N')}{F(p, 6, 'V')} {F(p, 4, 'B')}{F(p, 3, 'D')}{F(p, 2, 'I')}{F(p, 1, 'Z')}{F(p, 0, 'C')}]";
 
     private static char F(byte p, int bit, char name) => (p & (1 << bit)) != 0 ? name : ' ';
 
@@ -927,11 +955,15 @@ internal sealed partial class RemoteAdapter : DebugAdapterBase
         {
             "Ram Bank" => "RAMBANK",
             "Rom Bank" => "ROMBANK",
+            "Data Bank" => "DB",
+            "Mode" => throw new ProtocolException("The mode can't be changed. The M and X flags can, under Flags."),
             "SP" => throw new ProtocolException("SP can't be changed: the stub returns through the frame on the stack."),
             var other => other,
         };
         Wait(() => debugger.SetRegisterAsync(register, (ushort)value));
-        return new SetVariableResponse(register == "PC" ? $"0x{value & 0xffff:X4}" : $"0x{value & 0xff:X2}");
+        var widths = debugger.State.Widths;
+        var word = register is "PC" or "D" || (register == "A" && widths.WideA) || (register is "X" or "Y" && widths.WideX);
+        return new SetVariableResponse(word ? $"0x{value & 0xffff:X4}" : $"0x{value & 0xff:X2}");
     }
 
     protected override EvaluateResponse HandleEvaluateRequest(EvaluateArguments arguments)
@@ -942,12 +974,14 @@ internal sealed partial class RemoteAdapter : DebugAdapterBase
 
         switch (expression.ToUpperInvariant())
         {
-            case "A": return new EvaluateResponse($"${s.A:X2}", 0);
-            case "X": return new EvaluateResponse($"${s.X:X2}", 0);
-            case "Y": return new EvaluateResponse($"${s.Y:X2}", 0);
+            case "A": return new EvaluateResponse(s.AText, 0);
+            case "X": return new EvaluateResponse(s.XText, 0);
+            case "Y": return new EvaluateResponse(s.YText, 0);
             case "PC": return new EvaluateResponse($"${s.Pc:X4}", 0) { MemoryReference = $"0x{s.Pc:X4}" };
-            case "SP": return new EvaluateResponse($"${s.Sp:X2}", 0);
-            case "P": return new EvaluateResponse($"${s.P:X2} {StopInfo.Flags(s.P)}", 0);
+            case "SP": return new EvaluateResponse(s.Native ? $"${s.Sp:X4}" : $"${(byte)s.Sp:X2}", 0);
+            case "P": return new EvaluateResponse($"${s.P:X2} {s.FlagsText}", 0);
+            case "B" when s.Has816Registers: return new EvaluateResponse($"${s.B:X2}", 0);
+            case "D" when s.Has816Registers: return new EvaluateResponse($"${s.D:X4}", 0) { MemoryReference = $"0x{s.D:X4}" };
         }
 
         // a symbol or an address: show the address and the byte there
@@ -1086,7 +1120,7 @@ internal sealed partial class RemoteAdapter : DebugAdapterBase
     {
         var result = new List<(int, DisassembledInstruction)>();
         end = Math.Min(end, 0x10000);
-        var bytes = new byte[Math.Max(0, end - start + 3)];
+        var bytes = new byte[Math.Max(0, end - start + Decoder.MaxLength)];
         // read around the I/O area
         for (var at = start; at < start + bytes.Length && at < 0x10000;)
         {
@@ -1100,7 +1134,7 @@ internal sealed partial class RemoteAdapter : DebugAdapterBase
         for (var offset = 0; start + offset < end;)
         {
             var address = (ushort)(start + offset);
-            var length = Cpu65C02.Opcodes[bytes[offset]].Length;
+            var length = debugger.Decoder[bytes[offset]].LengthWith(debugger.State.Widths);
             if (offset + length > bytes.Length)
                 break;
             var source = _build?.Map.Find(address);
@@ -1108,7 +1142,7 @@ internal sealed partial class RemoteAdapter : DebugAdapterBase
             {
                 Address = $"0x{address:X4}",
                 InstructionBytes = string.Join(" ", bytes.Skip(offset).Take(length).Select(b => b.ToString("X2"))),
-                Instruction = Cpu65C02.Disassemble(address, bytes.AsSpan(offset)),
+                Instruction = debugger.Decoder.Disassemble(address, bytes.AsSpan(offset), debugger.State.Widths),
                 Symbol = _build?.Map.ProcedureAt(address),
             };
             if (source != null)

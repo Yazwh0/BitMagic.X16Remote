@@ -1,5 +1,15 @@
 # Changes
 
+## 0.1.4
+
+- Works on an X16 with a 65816 and ROM R47 or later, which used to say `UNSUPPORTED ROM`. Native mode works too:
+  breakpoints, stepping, pausing and the NMI button, with 16 bit registers and the stack anywhere.
+- The CPU view shows a 65816's B, D, data bank and mode, and the M and X flags in native mode.
+- Stepping and the disassembly use the 65816's instructions when the X16 has one. Before, stepping onto one of the
+  16 opcodes that are `BBR` and `BBS` on a 65C02 could put a breakpoint in the middle of an instruction.
+
+Write the debugger to the SD card again after updating: the X16 side has changed.
+
 ## 0.1.3
 
 - VS Code only waits for the X16 in windows that use it: from when it's opened if the workspace has an `x16remote`

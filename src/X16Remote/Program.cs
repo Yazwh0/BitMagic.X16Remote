@@ -156,14 +156,16 @@ foreach (var raw in commands)
             {
                 var address = (ushort)(parts.Length > 1 ? Number(parts[1]) : debugger.State.Pc);
                 var count = parts.Length > 2 ? Number(parts[2]) : 10;
-                var data = await debugger.ReadAsync(address, count * 3 + 2);
+                var data = await debugger.ReadAsync(address, count * 4);
                 var offset = 0;
-                for (var i = 0; i < count && offset + 3 <= data.Length; i++)
+                for (var i = 0; i < count && offset < data.Length; i++)
                 {
                     var pc = (ushort)(address + offset);
-                    var length = Cpu65C02.Opcodes[data[offset]].Length;
+                    var length = debugger.Decoder[data[offset]].LengthWith(debugger.State.Widths);
+                    if (offset + length > data.Length)
+                        break;
                     var marker = pc == debugger.State.Pc ? ">" : debugger.Breakpoints.Contains(debugger.LocationFor(pc)) ? "*" : " ";
-                    Console.WriteLine($"{marker}{pc:X4}  {string.Join(' ', data.Skip(offset).Take(length).Select(b => b.ToString("X2"))),-9} {Cpu65C02.Disassemble(pc, data.AsSpan(offset))}");
+                    Console.WriteLine($"{marker}{pc:X4}  {string.Join(' ', data.Skip(offset).Take(length).Select(b => b.ToString("X2"))),-12} {debugger.Decoder.Disassemble(pc, data.AsSpan(offset), debugger.State.Widths)}");
                     offset += length;
                 }
                 break;
