@@ -24,6 +24,8 @@ public static class KernalFiles
 {
     /// <summary>The stub copies names to $0118, under the program's stack.</summary>
     public const int MaxName = 64;
+    /// <summary>The KERNAL's error for opening a logical file that's already open.</summary>
+    public const byte AlreadyOpen = 2;
     public const int MaxRead = 250;
     public const int MaxWrite = 250;
     public const ushort NameAddress = 0x0118;
@@ -58,7 +60,7 @@ public sealed record KernalResult(byte Error, byte Status, byte[] Data)
     {
         0 => $"status ${Status:X2}",
         1 => "too many files open",
-        2 => "file already open",
+        KernalFiles.AlreadyOpen => "file already open",
         3 => "file not open",
         4 => "file not found",
         5 => "device not present",

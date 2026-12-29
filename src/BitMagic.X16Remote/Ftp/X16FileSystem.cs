@@ -133,7 +133,7 @@ public sealed partial class X16FileSystem(IKernalFiles files, SemaphoreSlim gate
 
     private async Task<string> CommandUnlockedAsync(string command, CancellationToken cancellationToken)
     {
-        await CheckAsync(files.FileOpenAsync(CommandFile, device, 15, Dos.Encode(command), cancellationToken), command);
+        await CheckAsync(OpenCommandChannelAsync(Dos.Encode(command), cancellationToken), command);
         try
         {
             var status = await ReadStatusAsync(cancellationToken);
@@ -144,6 +144,20 @@ public sealed partial class X16FileSystem(IKernalFiles files, SemaphoreSlim gate
         {
             await files.FileCloseAsync(CommandFile, cancellationToken);
         }
+    }
+
+    /// <summary>
+    /// Opens channel 15. If the last file was cut off (the connection went, or a reply didn't come) the X16 can still
+    /// have both files open, and nothing else could be opened until they're closed.
+    /// </summary>
+    private async Task<KernalResult> OpenCommandChannelAsync(ReadOnlyMemory<byte> name, CancellationToken cancellationToken)
+    {
+        var result = await files.FileOpenAsync(CommandFile, device, 15, name, cancellationToken);
+        if (result.Error != KernalFiles.AlreadyOpen)
+            return result;
+        await files.FileCloseAsync(DataFile, cancellationToken);
+        await files.FileCloseAsync(CommandFile, cancellationToken);
+        return await files.FileOpenAsync(CommandFile, device, 15, name, cancellationToken);
     }
 
     private async Task<string> ReadStatusAsync(CancellationToken cancellationToken)
@@ -177,7 +191,7 @@ public sealed partial class X16FileSystem(IKernalFiles files, SemaphoreSlim gate
     /// <summary>Opens the command channel and the data file, checking the DOS status, so a missing file is a 550.</summary>
     private async Task<OpenFile> OpenAsync(string name, byte secondary, CancellationToken cancellationToken)
     {
-        await CheckAsync(files.FileOpenAsync(CommandFile, device, 15, ReadOnlyMemory<byte>.Empty, cancellationToken), "the command channel");
+        await CheckAsync(OpenCommandChannelAsync(ReadOnlyMemory<byte>.Empty, cancellationToken), "the command channel");
         try
         {
             var open = await files.FileOpenAsync(DataFile, device, secondary, Dos.Encode(name), cancellationToken);

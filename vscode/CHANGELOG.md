@@ -1,5 +1,15 @@
 # Changes
 
+## 0.1.5
+
+- Files bigger than about 250 bytes can be read from a real X16's SD card. The X16 sent them faster than the WiFi card
+  could pass them on, so the read stopped part way.
+- If a file is cut off part way, the next one works. It used to say `file already open` until the X16 was reset.
+- Pre-release builds of ROM R47 get the debugger's handler at `$07E9`, as R46 does. Some of them still use the RAM at
+  `$0342` for the screen editor.
+
+Write the debugger to the SD card again after updating: the X16 side has changed.
+
 ## 0.1.4
 
 - Works on an X16 with a 65816 and ROM R47 or later, which used to say `UNSUPPORTED ROM`. Native mode works too:

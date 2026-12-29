@@ -219,8 +219,9 @@ BM.X16Header();
     ; handler goes on later ROMs: there it would mark screen rows as joined (so a CR skips a row), and the
     ; editor would write over it when the screen clears or scrolls. R47 shrank the table to 8 bytes at
     ; $036A. So on those the handler goes in golden RAM instead. The KERNAL's version byte ($FF80, bank 0)
-    ; is the release number (R46's is $2E), minus the number for a pre-release build ($D2 for one built as
-    ; 46), or $FF for a custom build, which can't be told apart and is taken as new.
+    ; is the release number (R46's is $2E), minus the number for a pre-release build ($D1 for one of 47),
+    ; or $FF for a custom build, which can't be told apart and is taken as new. A pre-release counts as the
+    ; release before it: some of R47's still have the old table, and golden RAM is fine for the rest.
     sei
     lda ROM_BANK
     pha
@@ -233,8 +234,7 @@ BM.X16Header();
     beq +rom_ok
     txa
     bpl +                       ; a release: the number as it is
-    eor #$ff                    ; a pre-release: negate it
-    inc
+    eor #$ff                    ; a pre-release: its number less one
 .:  cmp #47
     bcs +rom_ok
     lda #1
@@ -1125,7 +1125,15 @@ BM.X16Header();
     lda tx_len
     ldx #RSP_FILE
     jsr send_packet
-    jmp command_loop
+    lda rx_cmd
+    cmp #CMD_FILE_READ_STREAM
+    bne +
+.:  lda UART_LSR                ; once it's all gone, automatic RTS/CTS back off
+    and #$40
+    beq -
+    lda #$0b                    ; DTR, RTS, OUT2
+    sta UART_MCR
+.:  jmp command_loop
 
 .proc file_dispatch
     lda rx_cmd
@@ -1286,8 +1294,10 @@ BM.X16Header();
 ; file arrived whole. If bytes stop coming the stub waits until the line has been quiet before it
 ; replies, so nothing left over can be taken for a command.
 ;
-; Reading: data packets of up to 250 bytes go out back to back as the file is read (the host can
-; always keep up), then the reply, with how many of the bytes asked for weren't sent.
+; Reading: data packets of up to 250 bytes go out back to back as the file is read, then the reply,
+; with how many of the bytes asked for weren't sent. The host can always keep up but the WiFi card
+; can't: it passes on about 300 bytes a second, and drops what doesn't fit in its buffer. So the UART's
+; automatic flow control is on until the reply has gone (file_command turns it off).
 ; ---------------------------------------------------------------------------------------------
 
 .const STREAM_BLOCK 512
@@ -1508,10 +1518,13 @@ BM.X16Header();
     stz st_status
     ldx rx_buf
     jsr CHKIN
-    bcc +next
+    bcc +ready
     sta tx_buf
     lda #2
     rts
+.ready:
+    lda #$2b                    ; DTR, RTS, OUT2 and automatic RTS/CTS (see above)
+    sta UART_MCR
 .next:
     lda st_left
     ora st_left + 1

@@ -283,11 +283,14 @@ The KERNAL per byte cost about 2,000 cycles, and each request redid the channel 
 collects 512 at a time (the file's sectors) and writes with MCIOUT (up to 255 a call), then `FILE`
 with error, READST, bytes that didn't come (3) and a 16 bit sum. During the data the stub sets MCR
 $2B (automatic RTS/CTS) so the WiFi card is held off when the FIFO is full; the emulator just
-doesn't refill a full FIFO. **Unchecked on real hardware.** If bytes stop coming it waits for the line
+doesn't refill a full FIFO. If bytes stop coming it waits for the line
 to be quiet before replying, so left over data can't be taken for commands. `FILE_READ_STREAM` $11
-(logical file, most 3): `FILE_DATA` $86 packets of up to 250 back to back (MACPTR), then `FILE` with
+(logical file, most 3): `FILE_DATA` $86 packets of up to 250 back to back (MACPTR), with automatic
+RTS/CTS on too, then `FILE` with
 how much of "most" wasn't sent, which the host checks against what arrived. One request moves up to
 16 MB; the host loops for more.
+Seen on a real X16 (2026-12-29): the WiFi card passes data to the PC 1 to 3 bytes at a time, about 300
+bytes a second, and drops what doesn't fit in its buffer (about 370 bytes) unless RTS/CTS is on.
 
 **FTP**: `x16remote --ftp` (`--ftp-port`, default 2121; `--ftp-address`, default 127.0.0.1, with a
 warning for anything else). Any login, no TLS, binary only. `Ftp/FtpServer.cs`: PASV, EPSV, PORT
