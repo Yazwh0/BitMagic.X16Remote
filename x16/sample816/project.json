@@ -1,0 +1,9 @@
+{
+  "machine": "CommanderX16",
+  "cpu": "WDC65c816",
+  "files": [
+    { "type": "bitmagic", "filename": "native.bmasm" }
+  ],
+  "outputFolder": "app",
+  "compileOptions": { "binFolder": "bin", "rebuild": true }
+}

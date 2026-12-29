@@ -15,6 +15,28 @@ import BM="bm.bmasm";
 .const CBINV $0316
 .const NMINV $0318
 .const IRQ_RET $03c3        ; KERNAL's __irq_ret: pla, sta rom_bank, pla, rti
+; a 65816 has its own on R47 and later, __irq_native_ret, that also puts back the data bank, D and B.
+; (R46 and older use the 65C02's on both.)
+.const IRQ_RET_816 $039a
+
+; what's on the stack when the program stops, from the RAM bank the handler pushes:
+.const FRAME_C02    0           ; bank, Y, X, A, P', IRQ_RET (2), rom_bank, A, P, PC (2)
+.const FRAME_816    1           ; bank, Y, X, A, P', IRQ_RET_816 (2), rom_bank, DB, D (2), A, B, P, PC (2)
+.const FRAME_NATIVE 2           ; bank, Y, X, A, P', the KERNAL's way back to native mode (2), the SP (2) that
+                                ; the real registers are above (see NATIVE_SIZE)
+.const SIZE_C02 12
+.const SIZE_816 16
+; in native mode, above that SP: Y (2), X (2), rom_bank and DB (2), P', IRQ_RET_816 (2), program bank,
+; rom_bank, DB, D (2), A and B (2), P, PC (2), program bank
+.const NATIVE_SIZE 20
+.const N_Y   0
+.const N_X   2
+.const N_ROM 10
+.const N_DB  11
+.const N_D   12
+.const N_A   14
+.const N_P   16
+.const N_PC  17
 
 .const UART_DATA $9fe0
 .const UART_IER  $9fe1
@@ -166,14 +188,32 @@ BM.X16Header();
     ldy #>msg_title
     jsr print
 
-    ; the handler relies on the KERNAL's 65C02 IRQ return path
+    ; the stub reads and returns through the KERNAL's interrupt frame, so has to know which it is: the
+    ; 65C02's (also a 65816 with R46 or older), or the 65816's
     ldx #4
 .:  lda IRQ_RET, x
     cmp irq_ret_bytes, x
+    bne +not_c02
+    dex
+    bpl -
+    bra +frame_ok
+.not_c02:
+    ldx #9
+.:  lda IRQ_RET_816, x
+    cmp irq_ret_816_bytes, x
     beq +
     jmp bad_rom
 .:  dex
-    bpl -
+    bpl --
+    lda #FRAME_816
+    sta rom_frame
+.frame_ok:
+    clc                         ; sep #$01: sets carry on a 65816, and a 65C02 takes it as a nop
+    .byte $e2, $01
+    bcc +
+    lda #1
+    sta is_816
+.:
 
     ; R46 and older keep the screen editor's line table (ldtb1) at $0334-$0371, over $0342 where the
     ; handler goes on later ROMs: there it would mark screen rows as joined (so a CR skips a row), and the
@@ -264,6 +304,10 @@ BM.X16Header();
     ; and the stub told where it is, and its own bank (its bank is in)
     lda cfg_bank
     sta stub_bank
+    lda rom_frame
+    sta frame_type
+    lda is_816
+    sta cpu_type
     lda handler_base
     sta handler_start
     lda handler_base + 1
@@ -707,6 +751,12 @@ BM.X16Header();
     .byte 0, 0
 .irq_ret_bytes:
     .byte $68, $85, $01, $68, $40
+.irq_ret_816_bytes:             ; pla / sta rom_bank / plb / pld / pla / xba / pla / xba / rti (sta is two)
+    .byte $68, $85, $01, $ab, $2b, $68, $eb, $68, $eb, $40
+.rom_frame:                     ; FRAME_C02 or FRAME_816
+    .byte 0
+.is_816:
+    .byte 0
 .name_stub:
     BM.Bytes("DBGSTUB.BIN\0");
 .name_tramp:
@@ -750,6 +800,8 @@ BM.X16Header();
 
 .stub_entry:
     bcs +nmi_entry
+    .byte $eb                   ; xba, a nop on a 65C02
+    sta entry_b
     stz entry_kind
     bra +stopped
 
@@ -769,6 +821,8 @@ BM.X16Header();
     ; stack is bank, rom_bank, A, P, PC. Make it bank, Y, X, A, P', IRQ_RET, rom_bank, A, P, PC
     ; to match the IRQ path, so there's one frame layout and one exit.
 .normalise:
+    lda frame_type
+    bne +normalise_816
     pla
     sta entry_kind              ; borrowed for the bank for a moment
     lda #>(IRQ_RET)
@@ -782,14 +836,72 @@ BM.X16Header();
     phy
     lda entry_kind
     pha
+.nmi_normalised:
     lda #1
     sta entry_kind
+    bra +stopped
+
+    ; the same for the 65816's frame. From native mode the KERNAL has already saved everything, switched
+    ; to emulation mode and gone through the ordinary NMI: the PC is then its way back to native mode.
+.normalise_816:
+    stx nmi_x
+    sty nmi_y
+    pla
+    sta entry_kind
+    pla
+    sta nmi_rom
+    tsx
+    lda $0103, x
+    pha
+    lda $0104, x
+    tax
+    pla
+    jsr is_native_ret
+    beq +from_native
+    pla                         ; A, P, PC: B, D and DB go in under them
+    .byte $eb                   ; xba
+    pha
+    .byte $eb                   ; xba
+    pha
+    .byte $0b                   ; phd
+    .byte $8b                   ; phb
+    .byte $f4, $00, $00, $2b    ; pea 0 / pld: as the KERNAL does for the others
+    lda nmi_rom
+    pha
+    lda #>(IRQ_RET_816)
+    pha
+    lda #<(IRQ_RET_816)
+    pha
+    lda #$04
+    pha
+    pha
+.from_native:                   ; A, P and the way back are where they should be
+    lda nmi_x
+    pha
+    lda nmi_y
+    pha
+    lda entry_kind
+    pha
+    bra -nmi_normalised
 
 .stopped:
     lda #1
     sta in_debugger
     tsx
     stx frame_sp
+
+    ; which frame this is: the KERNAL's own return address says if it came from native mode
+    lda frame_type
+    beq +
+    ldy $0101 + 5, x
+    cpy #<(IRQ_RET_816)
+    bne +is_native
+    ldy $0101 + 6, x
+    cpy #>(IRQ_RET_816)
+    beq +
+.is_native:
+    lda #FRAME_NATIVE
+.:  sta frame_kind
 
     ; the stub has its own stack at $0100-$0117, the far end of the page from where programs
     ; keep theirs. Whatever was there is kept in the bank and put back on the way out, so the
@@ -812,7 +924,12 @@ BM.X16Header();
     sta FAR_CODE + 6
 
     stz carrier_index
-    jsr remove_breakpoints
+    stz native_brk
+    lda frame_kind
+    cmp #FRAME_NATIVE
+    bne +
+    jsr native_stopped
+.:  jsr remove_breakpoints
 
     lda UART_IER
     sta saved_ier
@@ -888,7 +1005,9 @@ BM.X16Header();
     sta tx_buf + 8
     lda handler_exit + 1
     sta tx_buf + 9
-    lda #10
+    lda cpu_type                ; 0 for a 65C02, 1 for a 65816
+    sta tx_buf + 10
+    lda #11
     ldx #RSP_HELLO
     jsr send_packet
     jmp command_loop
@@ -1494,25 +1613,28 @@ BM.X16Header();
 ; the NMI button while waiting for the PC: as the host would, off the exit BRK back to whatever called
 .local_unload:
     stz unload_say
-    ldx frame_sp
-    lda $0101 + 10, x
+    jsr frame_size              ; the PC is the last two bytes of the frame
+    clc
+    adc frame_sp
+    tax
+    dex
+    dex
+    lda $0101, x
     cmp handler_exit_ret
     bne +go
-    lda $0101 + 11, x
+    lda $0102, x
     cmp handler_exit_ret + 1
     bne +go
     clc                         ; PC = the return address above the frame, plus one
-    lda $0101 + 12, x
+    lda $0103, x
     adc #1
-    sta $0101 + 10, x
-    lda $0101 + 13, x
+    sta $0101, x
+    lda $0104, x
     adc #0
-    sta $0101 + 11, x
-    txa                         ; the frame moves up over it, top byte first
-    clc
-    adc #11
-    tax
-    ldy #12
+    sta $0102, x
+    inx                         ; the frame moves up over it, top byte first
+    jsr frame_size
+    tay
 .:  lda $0101, x
     sta $0103, x
     dex
@@ -1840,35 +1962,210 @@ BM.X16Header();
 ; Packets: SYNC, length, command, payload, checksum (8 bit sum of command and payload)
 ; ---------------------------------------------------------------------------------------------
 
+; Payload: what stopped it, frame SP, how many breakpoints were lost, the registers, the lost breakpoints.
+; What stopped it is entry_kind, plus 2 with the 65816's frame or 4 from native mode (frame_kind * 2), plus
+; 8 for a BRK in native mode, where P has no B flag to say so. The registers are the frame as it is on the
+; stack; or for native mode the RAM bank, the address of the KERNAL's native frame, and that frame.
 .proc send_stopped
-    lda entry_kind
+    lda frame_kind
+    asl
+    ora entry_kind
+    ora native_brk
     sta tx_buf
     lda frame_sp
     sta tx_buf + 1
     lda lost_count
     sta tx_buf + 2
-    ; the frame: bank, Y, X, A, P', IRQ_RET (2), rom_bank, A, P, PC (2)
     ldx frame_sp
+    lda frame_kind
+    cmp #FRAME_NATIVE
+    beq +native
+    jsr frame_size
+    sta index
     ldy #0
 .:  lda $0101, x
     sta tx_buf + 3, y
     inx
     iny
-    cpy #12
+    cpy index
     bne -
+    bra +lost
+.native:
+    lda $0101, x
+    sta tx_buf + 3
+    lda native_at
+    sta tx_buf + 4
+    lda native_at + 1
+    sta tx_buf + 5
+    ldx #0
+.:  jsr read_native
+    sta tx_buf + 6, x
+    inx
+    cpx #NATIVE_SIZE
+    bne -
+    ldy #NATIVE_SIZE + 3
+.lost:
     ldx #0
 .:  cpx lost_count
     beq +
     lda lost_list, x
-    sta tx_buf + 15, x
+    sta tx_buf + 3, y
     inx
+    iny
     bra -
-.:  lda lost_count
+.:  tya
     clc
-    adc #15
+    adc #3
     ldx #RSP_STOPPED
     jmp send_packet
 .endproc
+
+; -> A = how much of the stack the frame takes, for one from emulation mode. Preserves X and Y.
+.proc frame_size
+    lda frame_kind
+    bne +
+    lda #SIZE_C02
+    rts
+.:  lda #SIZE_816
+    rts
+.endproc
+
+; A, X = an address. Z is set if it's the KERNAL's way back to native mode (__interrupt_65c816_native_ret).
+; It's not at a fixed address, so go by what's there. ROM bank 0 is in.
+.proc is_native_ret
+    cpx #$c0
+    bcc +no
+    sta from
+    stx from + 1
+    ldx #3
+.:  lda from: $ffff, x
+    cmp native_ret_bytes, x
+    bne +no
+    dex
+    bpl -
+    lda #0
+    rts
+.no:
+    lda #1
+    rts
+.endproc
+.native_ret_bytes:              ; clc / xce / rep #$31
+    .byte $18, $fb, $c2, $31
+
+; A = byte X of the KERNAL's native frame. Preserves X and Y. Only for one outside banked RAM.
+.proc read_native
+    lda native_at
+    sta from
+    lda native_at + 1
+    sta from + 1
+    lda from: $ffff, x
+    rts
+.endproc
+
+; Stopped in native mode: finds the KERNAL's frame, and whether it was a BRK or the PC asking for a pause.
+; A program that has returned to the exit BRK in native mode has its frame made into one from emulation mode,
+; which is what BASIC and the KERNAL need. Then nothing else has to know about it.
+.proc native_stopped
+    ldx frame_sp
+    lda $0101 + 7, x
+    clc
+    adc #1
+    sta native_at
+    lda $0101 + 8, x
+    adc #0
+    sta native_at + 1
+
+    lda entry_kind
+    bne +done                   ; the NMI button
+
+    ldx #N_PC
+    jsr read_native
+    sec
+    sbc #2
+    sta stopped_at
+    inx
+    jsr read_native
+    sbc #0
+    sta stopped_at + 1
+    ; P has no B flag in native mode. An interrupt has a byte waiting from the PC. If one turned up along
+    ; with a BRK, the KERNAL has left B as the stack's page, 1, for a BRK, and as the top half of the
+    ; handler's address for an interrupt.
+    lda UART_LSR
+    lsr
+    bcc +brk
+    lda entry_b
+    cmp #1
+    bne +done
+.brk:
+    lda #8
+    sta native_brk
+
+    lda stopped_at
+    cmp handler_exit
+    bne +done
+    lda stopped_at + 1
+    cmp handler_exit + 1
+    beq +returned
+.done:
+    rts
+
+.returned:
+    ldx #N_P                    ; keep what's needed, as the new frame goes over the old one
+    jsr read_native
+    ora #$30
+    sta exit_frame + 13
+    ldx #N_A + 1
+    jsr read_native
+    sta exit_frame + 12
+    dex
+    jsr read_native
+    sta exit_frame + 11
+    ldx #N_D + 1
+    jsr read_native
+    sta exit_frame + 10
+    dex
+    jsr read_native
+    sta exit_frame + 9
+    dex
+    jsr read_native
+    sta exit_frame + 8
+    dex
+    jsr read_native
+    sta exit_frame + 7
+    ldx #N_X
+    jsr read_native
+    sta exit_frame + 2
+    ldx #N_Y
+    jsr read_native
+    sta exit_frame + 1
+    ldx frame_sp
+    lda $0101, x
+    sta exit_frame
+    lda handler_exit_ret
+    sta exit_frame + 14
+    lda handler_exit_ret + 1
+    sta exit_frame + 15
+
+    ; it returned with the return address the debugger put in page 1, so its SP is there
+    lda native_at
+    clc
+    adc #NATIVE_SIZE - 1 - SIZE_816
+    sta frame_sp
+    tax
+    ldy #0
+.:  lda exit_frame, y
+    sta $0101, x
+    inx
+    iny
+    cpy #SIZE_816
+    bne -
+    stz native_brk
+    lda #FRAME_816
+    sta frame_kind
+    rts
+.endproc
+.exit_frame:                    ; bank, Y, X, A, P', IRQ_RET_816, rom_bank, DB, D, A, B, P, PC
+    .byte 0, 0, 0, 0, $04, <IRQ_RET_816, >IRQ_RET_816, 0, 0, 0, 0, 0, 0, 0, 0, 0
 
 .proc send_ack
     lda #0
@@ -2218,6 +2515,26 @@ BM.X16Header();
 .exit_jump:                     ; where exit_to_program put the way out
     .word 0
 .frame_sp:
+    .byte 0
+.frame_type:                    ; FRAME_C02 or FRAME_816: what this KERNAL leaves on this CPU
+    .byte 0
+.frame_kind:                    ; what it left this time, so FRAME_NATIVE too
+    .byte 0
+.cpu_type:                      ; 0 for a 65C02, 1 for a 65816
+    .byte 0
+.native_at:                     ; the KERNAL's native frame
+    .word 0
+.entry_b:                       ; B on the way in
+    .byte 0
+.stopped_at:                    ; the PC less two, where the BRK is if it was one
+    .word 0
+.native_brk:                    ; 8 when a BRK stopped it in native mode
+    .byte 0
+.nmi_x:
+    .byte 0
+.nmi_y:
+    .byte 0
+.nmi_rom:
     .byte 0
 .stub_sp:
     .byte 0

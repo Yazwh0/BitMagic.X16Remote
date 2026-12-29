@@ -55,7 +55,7 @@ public class ProtocolTests
         Assert.AreEqual(0x22, stop.Y);
         Assert.AreEqual(5, stop.RamBank);
         Assert.AreEqual(4, stop.RomBank);
-        Assert.AreEqual(0xec, stop.Sp);
+        Assert.AreEqual(0x1ec, stop.Sp);
         CollectionAssert.AreEqual(new[] { 7 }, stop.LostBreakpoints.ToArray());
     }
 

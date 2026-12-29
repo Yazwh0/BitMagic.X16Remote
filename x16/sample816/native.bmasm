@@ -1,0 +1,54 @@
+; For the debugger on a 65816, with ROM R47 or later: 16 bit registers, the direct page and the stack moved, and a long call.
+; Then back again. tests/scripts/run-native.txt steps through it.
+.cpu WDC65c816
+import BM="bm.bmasm";
+
+BM.X16Header();
+
+.proc main
+    stz $01                     ; extapi16 needs ROM bank 0
+    clc
+    xce
+    rep #$30
+    .a16
+    .i16
+    ldx #$3fff
+    lda #1                      ; stack_push
+    jsr $fea8
+    lda #$3000
+    tcd
+    ldx #$5678
+    ldy #$9abc
+    lda #$1234
+.here:
+    jsl sub
+    sta $0400
+    ldx #$0002
+    jsr (table, x)
+.back:
+    lda #$0000
+    tcd
+    lda #2                      ; stack_pop
+    jsr $fea8
+    sec
+    xce
+    .a8
+    .i8
+    lda #4
+    sta $01
+    lda #$42
+    rts
+.endproc
+
+.proc sub a16 i16
+    inc
+    lda #$2222
+    rtl
+.endproc
+
+.proc other a16 i16
+    lda #$3333
+    rts
+.endproc
+.table:
+    .word sub, other

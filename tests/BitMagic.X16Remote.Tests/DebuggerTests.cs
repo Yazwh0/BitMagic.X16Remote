@@ -78,11 +78,11 @@ internal sealed class FakeTarget : IX16Target
 
     public StopInfo Stop(ushort pc, byte p)
     {
-        var frame = new byte[Frame.Size];
-        frame[Frame.P] = p;
-        frame[Frame.PcLow] = (byte)pc;
-        frame[Frame.PcHigh] = (byte)(pc >> 8);
-        frame.CopyTo(Memory, Frame.Address(FrameSp, 0));
+        var frame = new byte[FrameLayout.C02.Size];
+        frame[FrameLayout.C02.P] = p;
+        frame[FrameLayout.C02.Pc] = (byte)pc;
+        frame[FrameLayout.C02.Pc + 1] = (byte)(pc >> 8);
+        frame.CopyTo(Memory, FrameLayout.Address(FrameSp, 0));
         return new StopInfo { Reason = (p & 0x10) != 0 ? StopReason.Brk : StopReason.Nmi, FrameSp = FrameSp, Frame = frame, LostBreakpoints = [] };
     }
 }
@@ -95,13 +95,13 @@ public class DebuggerTests
     {
         var target = new FakeTarget();
         var debugger = new RemoteDebugger(target, target.Stop(StubInfo.OldExitBrk + 2, 0x30));
-        target.Memory[Frame.Address(target.FrameSp, Frame.Size)] = 0x40;
-        target.Memory[Frame.Address(target.FrameSp, Frame.Size) + 1] = 0x09;
+        target.Memory[FrameLayout.Address(target.FrameSp, FrameLayout.C02.Size)] = 0x40;
+        target.Memory[FrameLayout.Address(target.FrameSp, FrameLayout.C02.Size) + 1] = 0x09;
         var sp = target.FrameSp;
         await debugger.UnloadAsync();
         Assert.AreEqual((true, (byte)(sp + 2)), target.Unloads[^1], "back to BASIC, and the X16 says so");
-        var frame = target.Memory.AsSpan(Frame.Address((byte)(sp + 2), 0), Frame.Size).ToArray();
-        Assert.AreEqual(0x0941, frame[Frame.PcLow] | frame[Frame.PcHigh] << 8);
+        var frame = target.Memory.AsSpan(FrameLayout.Address((byte)(sp + 2), 0), FrameLayout.C02.Size).ToArray();
+        Assert.AreEqual(0x0941, frame[FrameLayout.C02.Pc] | frame[FrameLayout.C02.Pc + 1] << 8);
 
         var stopped = new FakeTarget();
         var midway = new RemoteDebugger(stopped, stopped.Stop(0x0820, 0x00));
@@ -116,8 +116,8 @@ public class DebuggerTests
         var target = new FakeTarget();
         var debugger = new RemoteDebugger(target, target.Stop(StubInfo.OldExitBrk + 2, 0x30));
         Assert.IsTrue(debugger.AtExit);
-        target.Memory[Frame.Address(target.FrameSp, Frame.Size)] = 0x40;       // return to $0941 (JSR pushed $0940)
-        target.Memory[Frame.Address(target.FrameSp, Frame.Size) + 1] = 0x09;
+        target.Memory[FrameLayout.Address(target.FrameSp, FrameLayout.C02.Size)] = 0x40;       // return to $0941 (JSR pushed $0940)
+        target.Memory[FrameLayout.Address(target.FrameSp, FrameLayout.C02.Size) + 1] = 0x09;
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => debugger.StepAsync(StepKind.Into));
 
         var sp = target.FrameSp;
@@ -125,12 +125,12 @@ public class DebuggerTests
         target.Runs = _ =>
         {
             // what the stub resumes through
-            frame = target.Memory.AsSpan(Frame.Address(target.FrameSp, 0), Frame.Size).ToArray();
+            frame = target.Memory.AsSpan(FrameLayout.Address(target.FrameSp, 0), FrameLayout.C02.Size).ToArray();
             return 0x1000;
         };
         await debugger.ContinueAsync();
         Assert.AreEqual((byte?)(sp + 2), target.Continues[^1], "the frame moves up over the return address");
-        Assert.AreEqual(0x0941, frame[Frame.PcLow] | frame[Frame.PcHigh] << 8);
+        Assert.AreEqual(0x0941, frame[FrameLayout.C02.Pc] | frame[FrameLayout.C02.Pc + 1] << 8);
     }
 
     [TestMethod]
@@ -144,7 +144,7 @@ public class DebuggerTests
 
         Assert.AreEqual(StopKind.Breakpoint, stop.Kind);
         Assert.AreEqual((ushort)0x0820, debugger.State.Pc);
-        Assert.AreEqual(0x20, target.Memory[Frame.Address(target.FrameSp, Frame.PcLow)], "the PC in the frame is moved back too");
+        Assert.AreEqual(0x20, target.Memory[FrameLayout.Address(target.FrameSp, FrameLayout.C02.Pc)], "the PC in the frame is moved back too");
     }
 
     [TestMethod]
@@ -168,8 +168,8 @@ public class DebuggerTests
         {
             Assert.IsEmpty(installed, "no breakpoints while it runs to the exit BRK");
             Assert.AreEqual((byte)0xe0, target.FrameSp, "the stack as it was before the program");
-            Assert.AreEqual(StubInfo.OldExitBrk & 0xff, target.Memory[Frame.Address(0xe0, Frame.PcLow)]);
-            Assert.AreEqual(StubInfo.OldExitBrk >> 8, target.Memory[Frame.Address(0xe0, Frame.PcHigh)]);
+            Assert.AreEqual(StubInfo.OldExitBrk & 0xff, target.Memory[FrameLayout.Address(0xe0, FrameLayout.C02.Pc)]);
+            Assert.AreEqual(StubInfo.OldExitBrk >> 8, target.Memory[FrameLayout.Address(0xe0, FrameLayout.C02.Pc + 1)]);
             return StubInfo.OldExitBrk;
         };
         var ended = await debugger.EndProgramAsync();
@@ -280,8 +280,8 @@ public class DebuggerTests
         Assert.AreEqual(StopKind.Exited, stop.Kind);
         // started two bytes lower, with the exit BRK - 1 as the return address under the frame
         Assert.AreEqual((byte?)0xde, target.Continues[0]);
-        Assert.AreEqual(0x68, target.Memory[Frame.Address(0xde, Frame.Size)]);
-        Assert.AreEqual(0x03, target.Memory[Frame.Address(0xde, Frame.Size + 1)]);
+        Assert.AreEqual(0x68, target.Memory[FrameLayout.Address(0xde, FrameLayout.C02.Size)]);
+        Assert.AreEqual(0x03, target.Memory[FrameLayout.Address(0xde, FrameLayout.C02.Size + 1)]);
     }
 
     [TestMethod]

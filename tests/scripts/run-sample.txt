@@ -20,6 +20,7 @@ expect PC $081E
 s
 expect PC $0821
 s
+s
 expect PC $0815
 n
 expect PC $0816

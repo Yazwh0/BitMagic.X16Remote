@@ -5,15 +5,28 @@ public enum AddressMode
     Implied, Accumulator, Immediate, ZeroPage, ZeroPageX, ZeroPageY, ZeroPageIndirect,
     ZeroPageIndirectX, ZeroPageIndirectY, Absolute, AbsoluteX, AbsoluteY, Indirect,
     AbsoluteIndirectX, Relative, ZeroPageRelative,
+    // the 65816's
+    ImmediateA, ImmediateX, ZeroPageIndirectLong, ZeroPageIndirectLongY, StackRelative, StackRelativeIndirectY,
+    IndirectLong, Long, LongX, RelativeLong, BlockMove,
 }
+
+/// <summary>Which of the 65816's registers are 16 bit, which sets how long its immediates are.</summary>
+public readonly record struct Widths(bool WideA, bool WideX);
 
 public readonly record struct Opcode(string Mnemonic, AddressMode Mode)
 {
-    public int Length => Mode switch
+    /// <summary>With 8 bit registers.</summary>
+    public int Length => LengthWith(default);
+
+    public int LengthWith(Widths widths) => Mode switch
     {
         AddressMode.Implied or AddressMode.Accumulator => Mnemonic == "BRK" ? 2 : 1,
         AddressMode.Absolute or AddressMode.AbsoluteX or AddressMode.AbsoluteY or AddressMode.Indirect
-            or AddressMode.AbsoluteIndirectX or AddressMode.ZeroPageRelative => 3,
+            or AddressMode.AbsoluteIndirectX or AddressMode.ZeroPageRelative or AddressMode.IndirectLong
+            or AddressMode.RelativeLong or AddressMode.BlockMove => 3,
+        AddressMode.Long or AddressMode.LongX => 4,
+        AddressMode.ImmediateA => widths.WideA ? 3 : 2,
+        AddressMode.ImmediateX => widths.WideX ? 3 : 2,
         _ => 2,
     };
 }
@@ -83,75 +96,12 @@ public static class Cpu65C02
     ];
 
     /// <summary>One instruction as text. <paramref name="bytes"/> starts at the opcode and needs its full length.</summary>
-    public static string Disassemble(ushort pc, ReadOnlySpan<byte> bytes)
-    {
-        var op = Opcodes[bytes[0]];
-        var b1 = op.Length > 1 ? bytes[1] : 0;
-        var word = op.Length > 2 ? b1 | (bytes[2] << 8) : 0;
-        var operand = op.Mode switch
-        {
-            AddressMode.Implied => op.Mnemonic == "BRK" ? $"${b1:X2}" : "",
-            AddressMode.Accumulator => "A",
-            AddressMode.Immediate => $"#${b1:X2}",
-            AddressMode.ZeroPage => $"${b1:X2}",
-            AddressMode.ZeroPageX => $"${b1:X2},X",
-            AddressMode.ZeroPageY => $"${b1:X2},Y",
-            AddressMode.ZeroPageIndirect => $"(${b1:X2})",
-            AddressMode.ZeroPageIndirectX => $"(${b1:X2},X)",
-            AddressMode.ZeroPageIndirectY => $"(${b1:X2}),Y",
-            AddressMode.Absolute => $"${word:X4}",
-            AddressMode.AbsoluteX => $"${word:X4},X",
-            AddressMode.AbsoluteY => $"${word:X4},Y",
-            AddressMode.Indirect => $"(${word:X4})",
-            AddressMode.AbsoluteIndirectX => $"(${word:X4},X)",
-            AddressMode.Relative => $"${Branch(pc, 2, (sbyte)b1):X4}",
-            AddressMode.ZeroPageRelative => $"${b1:X2},${Branch(pc, 3, (sbyte)bytes[2]):X4}",
-            _ => "?",
-        };
-        return operand.Length == 0 ? op.Mnemonic : $"{op.Mnemonic} {operand}";
-    }
-
-    private static ushort Branch(ushort pc, int length, sbyte offset) => (ushort)(pc + length + offset);
+    public static string Disassemble(ushort pc, ReadOnlySpan<byte> bytes) => Decoder.C02.Disassemble(pc, bytes, default);
 
     /// <summary>
     /// Where the instruction at <paramref name="pc"/> can go next. <paramref name="readWord"/> reads
     /// a little endian word from the program's memory (for indirect jumps and the stack).
     /// </summary>
-    public static StepTargets NextAddresses(ushort pc, ReadOnlySpan<byte> bytes, byte x, byte sp, Func<ushort, ushort> readWord)
-    {
-        var op = Opcodes[bytes[0]];
-        var next = (ushort)(pc + op.Length);
-        var word = op.Length > 2 ? (ushort)(bytes[1] | (bytes[2] << 8)) : (ushort)0;
-
-        switch (op.Mnemonic)
-        {
-            case "BRK":
-            case "STP":
-                return new StepTargets([], Stops: true);
-            case "JSR":
-                return new StepTargets([word], CallTarget: word);
-            case "RTS":
-                return new StepTargets([(ushort)(readWord((ushort)(0x100 + (byte)(sp + 1))) + 1)]);
-            case "RTI":
-                return new StepTargets([readWord((ushort)(0x100 + (byte)(sp + 2)))]);
-            case "JMP":
-                return op.Mode switch
-                {
-                    AddressMode.Absolute => new StepTargets([word]),
-                    AddressMode.Indirect => new StepTargets([readWord(word)]),
-                    _ => new StepTargets([readWord((ushort)(word + x))]),
-                };
-            case "BRA":
-                return new StepTargets([Branch(pc, 2, (sbyte)bytes[1])]);
-        }
-
-        if (op.Mode == AddressMode.Relative)
-            return new StepTargets(Distinct(next, Branch(pc, 2, (sbyte)bytes[1])));
-        if (op.Mode == AddressMode.ZeroPageRelative)
-            return new StepTargets(Distinct(next, Branch(pc, 3, (sbyte)bytes[2])));
-
-        return new StepTargets([next]);
-    }
-
-    private static ushort[] Distinct(ushort a, ushort b) => a == b ? [a] : [a, b];
+    public static StepTargets NextAddresses(ushort pc, ReadOnlySpan<byte> bytes, byte x, byte sp, Func<ushort, ushort> readWord) =>
+        Decoder.C02.NextAddresses(pc, bytes, default, x, i => (ushort)(0x100 + (byte)(sp + i)), readWord);
 }
